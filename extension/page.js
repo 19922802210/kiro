@@ -7,6 +7,7 @@ export function readPage() {
   const xd = globalThis.__xd;
   if (!xd) return null; // 保护没装上：这个框架不读
   xd.deepAll('[data-xd-ref]').forEach((el) => el.removeAttribute('data-xd-ref'));
+  const fps = (globalThis.__xdFps = new Map()); // 编号 -> 读页时的元素特征（只在本地，不发给模型）
   const typing = 'input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox]';
   const base = `a[href],button,summary,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=treeitem],[role=switch],[tabindex]:not([tabindex="-1"]),[onclick],${typing}`;
   const MAX = 300;
@@ -53,6 +54,7 @@ export function readPage() {
     const isTyping = el.matches(typing) && !['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color'].includes(type);
     const ref = String(elements.length + 1);
     el.setAttribute('data-xd-ref', ref);
+    fps.set(ref, xd.fingerprint(el));
     const label =
       el.getAttribute('aria-label') ||
       labelText(el.labels?.[0]) ||
@@ -120,14 +122,7 @@ export function readPage() {
 
 // 信任档：按编号取元素，返回它此刻的真实情况（inspect.js 提供）
 export function inspectPage(ref) {
-  const find = (r) => {
-    const sel = `[data-xd-ref="${CSS.escape(String(r))}"]`;
-    for (const root of globalThis.__xd.roots()) {
-      const hit = root.querySelector(sel);
-      if (hit) return hit;
-    }
-    return null;
-  };  const el = find(ref);
+  const { el } = globalThis.__xd.findRef(ref);
   return el && globalThis.__xdInspect ? globalThis.__xdInspect(el) : null;
 }
 
@@ -147,14 +142,7 @@ export function digestPage() {
 // expectSig：信任档自动执行时传入；此刻元素的情况和判断时不完全一样，就不动手。
 // extra：{ key, option, direction } 新工具的参数
 export async function actOnPage(action, ref, value, expectHref, expectSig, extra = {}) {
-  const find = (r) => {
-    const sel = `[data-xd-ref="${CSS.escape(String(r))}"]`;
-    for (const root of globalThis.__xd.roots()) {
-      const hit = root.querySelector(sel);
-      if (hit) return hit;
-    }
-    return null;
-  };  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const xd = globalThis.__xd;
   if (!xd) return { error: '页面保护没有加载，已停止操作' };
   const scrollable = (n) => {
@@ -164,7 +152,7 @@ export async function actOnPage(action, ref, value, expectHref, expectSig, extra
   if (action === 'scroll') {
     const dir = value === 'up' ? -1 : 1;
     if (ref) {
-      let n = find(ref);
+      let n = xd.findRef(ref).el;
       if (!n) return { error: '找不到这个元素，请重新读网页' };
       while (n && !scrollable(n)) n = n.parentElement || n.getRootNode()?.host || null;
       if (!n) return { error: '这个元素所在的区域不能滚动' };
@@ -188,13 +176,16 @@ export async function actOnPage(action, ref, value, expectHref, expectSig, extra
     best.scrollBy(0, dir * best.clientHeight * 0.8);
     return { ok: true, scrolled: best.scrollTop !== b, inner: true };
   }
-  const el = find(ref);
-  if (!el) return { error: '找不到这个元素，请重新读网页' };
+  const found = xd.findRef(ref);
+  const el = found.el;
+  if (!el) return { error: found.ambiguous ? '找不到这个元素：页面重绘后有好几个一样的，不知道是哪个，没有操作。请重新读网页' : `找不到这个元素（页面重绘后也没找到唯一一样的${found.nearest ? '；最像的一个有这些项不同：' + found.nearest.join('、') : ''}），没有操作。请重新读网页` };
   // 键顺序可能被传输改过，所以按排好序的键比较
   const stable = (o) => (o && typeof o === 'object' ? `{${Object.keys(o).sort().map((k) => JSON.stringify(k) + ':' + stable(o[k])).join(',')}}` : JSON.stringify(o));
   if (expectSig && stable(globalThis.__xdInspect?.(el) ?? null) !== stable(JSON.parse(expectSig))) {
     return { changed: true, error: '这个元素在检查之后变了，没有动手' };
   }
+  // 元素还在，但文字/用途和读页时不一样了（原地改成了别的按钮）：不动手
+  if (found.fp && !xd.sameFp(found.fp, xd.fingerprint(el), true)) return { error: '这个元素和读页时不一样了（文字或用途变了），没有操作。请重新读网页' };
   if ((el.getAttribute('type') || '').toLowerCase() === 'password') return { error: '不允许操作密码框' };
   // 网页自己的脚本可能给卡号框也贴上 ref，所以这里再查一遍
   if (action === 'type' || action === 'press') {

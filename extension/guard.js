@@ -197,6 +197,53 @@ globalThis.__xd = (() => {
     return null;
   }
 
+  // ---------- 元素特征：页面重绘后，编号丢了就靠它重新认人 ----------
+  // 读页时给每个编号记一份特征（只在本地，不发给模型）。重绘后只有“唯一一个特征全部一致”的元素才算同一个。
+  const fnorm = (s) => normalize(s || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
+  function fingerprint(el) {
+    const a = (k) => fnorm(el.getAttribute(k));
+    const typingEl = el.matches('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox]');
+    const link = closest(el, 'a[href]');
+    return {
+      tag: el.tagName.toLowerCase(), role: a('role'), type: a('type'), name: a('name'), aria: a('aria-label'), ph: a('placeholder'), title: a('title'),
+      text: typingEl ? '' : fnorm(el.innerText || el.value),
+      href: link ? link.href : '',
+      form: el.form ? (el.getAttribute('formaction') ? el.formAction : el.form.action) : '',
+    };
+  }
+  const FP_KEYS = ['tag', 'role', 'type', 'name', 'aria', 'ph', 'title', 'text', 'form'];
+  // 输入框重绘后常被加上 role=combobox（如维基百科的搜索框）。只对 input/textarea、只在这几种“打字用”的角色之间放宽；其余各项仍要完全一致。
+  const TYPING_ROLES = new Set(['', 'combobox', 'searchbox', 'textbox']);
+  const sameRole = (x, y) => x.role === y.role || (['input', 'textarea'].includes(x.tag) && TYPING_ROLES.has(x.role) && TYPING_ROLES.has(y.role));
+  const sameFp = (x, y, ignoreHref) => FP_KEYS.every((k) => (k === 'role' ? sameRole(x, y) : x[k] === y[k])) && (ignoreHref || x.href === y.href);
+  // 按编号找元素。编号还在元素上就用它；不在了（页面重绘）就按特征找，必须唯一且完全一致。
+  function findRef(ref) {
+    const sel = `[data-xd-ref="${CSS.escape(String(ref))}"]`;
+    for (const root of roots()) {
+      const el = root.querySelector(sel);
+      if (el) return { el, fp: globalThis.__xdFps?.get(String(ref)) ?? null };
+    }
+    const fp = globalThis.__xdFps?.get(String(ref));
+    if (!fp) return { el: null };
+    const found = deepAll(fp.tag).filter((c) => {
+      const t = (c.getAttribute('type') || '').toLowerCase();
+      return t !== 'password' && t !== 'hidden' && c.getClientRects().length > 0 && sameFp(fp, fingerprint(c));
+    });
+    if (found.length === 1) {
+      found[0].setAttribute('data-xd-ref', String(ref));
+      return { el: found[0], fp, relocated: true };
+    }
+    // 没找到时，告诉调用方最像的那个差在哪几项（只有项目名，不含内容）
+    let best = null;
+    for (const c of deepAll(fp.tag)) {
+      if (!c.getClientRects().length) continue;
+      const cf = fingerprint(c);
+      const diff = [...FP_KEYS, 'href'].filter((k) => (k === 'role' ? !sameRole(fp, cf) : cf[k] !== fp[k]));
+      if (!best || diff.length < best.length) best = diff;
+    }
+    return { el: null, ambiguous: found.length > 1, nearest: best };
+  }
+
   // ---------- 网址只给模型“来源 + 路径 + 无害参数” ----------
   // 令牌类参数（名字像 token/key/code/session…，或值像一长串随机字符）和 # 后面的内容一律不发。
   const SECRET_KEY = /(token|secret|passw(or)?d|pwd|jwt|csrf|xsrf|bearer|credential|apikey|sessionid|session|signature|sig|otp|ticket|nonce|auth|authorization|code|key|state|sid)$/;
@@ -226,7 +273,7 @@ globalThis.__xd = (() => {
   }
   // 正文里出现的网址同样处理
   const scrubUrls = (text) => text.replace(/https?:\/\/[^\s"'<>)\]]+/g, (m) => safeUrl(m));
-  return { normalize, scrub, hasCard, isBlocked, roots, deepAll, closest, safeUrl, scrubUrls };
+  return { normalize, scrub, hasCard, isBlocked, roots, deepAll, closest, safeUrl, scrubUrls, fingerprint, sameFp, findRef };
 })();
 
 

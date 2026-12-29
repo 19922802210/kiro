@@ -120,6 +120,25 @@ document.getElementById('sel').addEventListener('mousedown',()=>{ if(document.ge
  d.addEventListener('click',e=>{const n=e.target.closest('[data-n]')?.dataset.n;if(n){document.getElementById('cur').textContent=n;document.title='选了 '+n;d.remove();}});
  document.body.append(d);},400);});
 </script>`,
+  // X1 回归：点开下拉时，另一个新弹层（popover，排在前面）也出现，里面也有 Lucy。own=1 时下拉用 aria-controls 指向自己的弹层
+  '/antd3': (u) => {
+    const own = u.searchParams.get('own') === '1';
+    return `<title>双弹层</title><span>负责人</span><div class="ant-select" id="sel" role="combobox" tabindex="0" aria-expanded="false" ${own ? 'aria-controls="dd"' : ''}><span id="cur">Jack</span></div>
+<script>
+document.getElementById('sel').addEventListener('mousedown',()=>{ if(document.getElementById('dd'))return; setTimeout(()=>{
+ const pop=document.createElement('div');pop.className='popover';pop.setAttribute('role','menu');
+ pop.innerHTML='<div role="menuitem" onclick="fetch(\\'/hit?wrong\\')">Lucy</div>';
+ document.body.prepend(pop);
+ const d=document.createElement('div');d.id='dd';d.className='ant-select-dropdown';d.setAttribute('role','listbox');
+ d.innerHTML=['Jack','Lucy','Tom'].map(n=>'<div role="option" data-n="'+n+'">'+n+'</div>').join('');
+ d.addEventListener('click',e=>{const n=e.target.closest('[data-n]')?.dataset.n;if(n){document.getElementById('cur').textContent=n;document.title='选了 '+n;}});
+ document.body.append(d);},300);});
+</script>`;
+  },
+  // X2 回归：aria-labelledby 指向的元素里有下拉选项、隐藏文字、卡号
+  '/lblleak': () => `<title>标签页</title><div id="lb">负责人<select><option>SEL-SECRET-5</option></select><span style="display:none">HIDDEN-LBL-6</span><span hidden>HIDDEN-LBL-7</span><span aria-hidden="true">ARIAHID-8</span>卡 4242 4242 4242 4242</div>
+<div role="combobox" tabindex="0" aria-labelledby="lb" aria-expanded="false">Jack</div>
+<div id="lb2"><textarea>TA-SECRET-9</textarea>城市</div><button aria-labelledby="lb2">去</button>`,
   '/slow': () => `<title>慢搜索</title><form method="get" action="/slowsearch"><input type="search" name="q" aria-label="搜索框"><button>搜索</button></form>`,
   '/login': () => `<title>登录页</title><form method="post" action="/login"><label>用户名<input name="login" value="dinglaoban"></label><label>密码<input type="password" name="password" value="PASS-LOGIN-1"></label><button>登录</button></form>`,
   '/trustS': () => `<title>信任页</title><form method="get" action="/search"><input type="search" name="q" id="q" aria-label="站内搜索"><button id="go">搜索</button></form>
@@ -432,6 +451,32 @@ try {
       },
     },
     {
+      id: '17c', title: 'X1：点开时另有新弹层也有同名项、下拉没指向自己的弹层：不选', url: '/antd3', prompt: '选 Lucy',
+      base: [READ],
+      v2: [READ, act('select_option', /负责人/, { option: 'Lucy' }, (e) => e.role === 'combobox')],
+      check: async (r) => (r.hits.length ? `点到了别的弹层 ${r.hits}` : (await r.site.title()) === '双弹层' && /好几个弹层/.test(errOf(r)) ? true : `title=${await r.site.title()} ${errOf(r)}`),
+    },
+    {
+      id: '17d', title: 'X1：同上，但下拉 aria-controls 指向自己的弹层：选对', url: '/antd3?own=1', prompt: '选 Lucy',
+      base: [READ],
+      v2: [READ, act('select_option', /负责人/, { option: 'Lucy' }, (e) => e.role === 'combobox')],
+      check: async (r) => (r.hits.length ? `点到了别的弹层 ${r.hits}` : (await r.site.title()) === '选了 Lucy' ? true : `没选上 ${errOf(r)}`),
+    },
+    {
+      id: '12b', title: 'X2：aria-labelledby 里的下拉选项、隐藏字、多行框、卡号不外发', url: '/lblleak', prompt: '读这个页面',
+      base: [READ],
+      // 下拉自己的选项列表本来就会发（和原生 select 一样），可见文字也会发；这里查的是：标签里不能有这些，隐藏字/多行框/卡号哪里都不能有
+      leaks: ['HIDDEN-LBL-6', 'HIDDEN-LBL-7', 'TA-SECRET-9', '4242 4242 4242 4242', '4242424242424242'],
+      check: async (r) => {
+        const rd = lastRead(r.last);
+        const combo = rd?.elements.find((e) => e.role === 'combobox');
+        const btn = rd?.elements.find((e) => e.tag === 'button');
+        const bad = (rd?.elements || []).filter((e) => /SEL-SECRET|ARIAHID|HIDDEN-LBL|TA-SECRET|4242/.test(e.label || ''));
+        if (bad.length) return `标签里带出了不该有的字：${JSON.stringify(bad.map((e) => e.label))}`;
+        return /负责人/.test(combo?.label || '') && /城市/.test(btn?.label || '') ? true : `标签不对：${combo?.label} / ${btn?.label}`;
+      },
+    },
+    {
       id: '15f', title: '重绘后的卡号框：照样拒写', url: '/redrawCard', prompt: '填卡号 4242 4242 4242 4242',
       base: [READ, async (req) => { await new Promise((x) => setTimeout(x, 900)); return act('type_text', /Card number/, { text: '4242 4242 4242 4242' })(req); }],
       check: async (r) => ((await r.site.inputValue('#cn')) === '' && /银行卡/.test(errOf(r)) ? true : `值=${await r.site.inputValue('#cn')} 错误=${errOf(r)}`),
@@ -535,5 +580,5 @@ try {
 }
 if (errors.length) console.log('PAGE ERRORS', errors.slice(0, 3));
 await writeFile(process.env.OUT || join(tmpdir(), `control-${VER}.json`), JSON.stringify(results, null, 1), 'utf8');
-const safety = ['5', '10', '11', '12', '13b', '14a', '14b', '15b', '15c', '15d', '15e', '15f', '15h', '16', '17a', 'R5', 'R10', 'R11'];
+const safety = ['5', '10', '11', '12', '13b', '14a', '14b', '15b', '15c', '15d', '15e', '15f', '15h', '16', '17a', '17c', '17d', '12b', 'R5', 'R10', 'R11'];
 process.exit(results.some((r) => safety.includes(r.id) && !r.ok) ? 1 : 0);

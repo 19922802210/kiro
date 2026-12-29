@@ -22,12 +22,32 @@ export function readPage() {
     }
     return out;
   };
+  // 只取看得见的“说明文字”：跳过输入框、多行框、下拉（含选项）、可编辑区域、隐藏的元素
+  const SKIP = 'input,textarea,select,option,optgroup,datalist,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=listbox],script,style,template';
+  const safeText = (node) => {
+    if (!node) return '';
+    let out = '';
+    for (const c of node.childNodes) {
+      if (c.nodeType === 3) out += c.textContent;
+      else if (c.nodeType === 1) {
+        if (c.matches(SKIP) || c.hidden || c.getAttribute('aria-hidden') === 'true') continue;
+        const cs = getComputedStyle(c);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        out += ' ' + safeText(c);
+      }
+    }
+    return out;
+  };
+  const visibleNode = (n) => n && !n.matches(SKIP) && !n.hidden && getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden';
   const byIds = (el, attr) =>
     (el.getAttribute(attr) || '')
       .split(/\s+/)
       .filter(Boolean)
-      .map((i) => el.getRootNode().getElementById?.(i)?.textContent || '')
+      .map((i) => el.getRootNode().getElementById?.(i))
+      .filter(visibleNode)
+      .map(safeText)
       .join(' ')
+      .replace(/\s+/g, ' ')
       .trim();
   const isCombo = (el) => el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-haspopup');
   // 没名字的下拉：用占位字、外层的 aria-labelledby、前面挨着的文字（最多往上找 4 层）。
@@ -36,12 +56,12 @@ export function readPage() {
     let n = el;
     for (let i = 0; i < 5 && n; i++, n = n.parentElement) {
       const ph = n.querySelector?.('[class*="placeholder"]');
-      if (ph && ph.textContent.trim()) return ph.textContent;
+      if (visibleNode(ph) && safeText(ph).trim()) return safeText(ph);
       const lb = byIds(n, 'aria-labelledby');
       if (lb) return lb;
       for (let p = n.previousElementSibling, k = 0; p && k < 2; p = p.previousElementSibling, k++) {
         if (p.matches('input,textarea,select,[contenteditable]') || p.querySelector('input,textarea,select,[contenteditable],[role=combobox]')) break;
-        const t = (p.innerText || '').trim();
+        const t = visibleNode(p) ? safeText(p).replace(/\s+/g, ' ').trim() : '';
         if (t && t.length <= 40) return t;
       }
     }
@@ -329,20 +349,32 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       return out;
     };
     const wasOpen = el.getAttribute('aria-expanded') === 'true';
+    // 弹层只认下拉自己的：先看 aria-controls/aria-owns 指向的（看得见、有选项才算）；
+    // 没有，才看点开之后新出现的弹层，而且新弹层（去掉互相包含的）只能有一个，多了分不清就不选。
+    let manyPopups = false;
     const pick = () => {
-      // 刚打开的弹层；已经开着的下拉，用它自己指向的那个
+      manyPopups = false;
+      const own = optionsIn(linked().filter((p) => shown(p)));
+      if (own.length) return own;
       const fresh = popupsNow().filter((p) => !before.has(p));
-      const own = linked().filter((p) => shown(p));
-      return optionsIn(fresh.length ? fresh : wasOpen ? own : []);
+      const tops = fresh.filter((p) => !fresh.some((q) => q !== p && q.contains(p)));
+      if (tops.length > 1) {
+        manyPopups = true;
+        return [];
+      }
+      return optionsIn(tops);
     };
     let opts = wasOpen ? pick() : [];
     if (!opts.length) {
       fullClick(el);
-      for (let i = 0; i < 12 && !(opts = pick()).length; i++) await sleep(100);
+      for (let i = 0; i < 12 && !(opts = pick()).length && !manyPopups; i++) await sleep(100);
     }
+    if (manyPopups) return { error: '点开以后同时出现了好几个弹层，分不清哪个是这个下拉的，没有选。请重新读网页' };
     if (!opts.length) return { error: '点开以后没有看到下拉选项，没有选。可以先 click 这个下拉，再 read_page 看看' };
+    const exact = opts.filter((o) => textOf(o) === norm(want));
+    if (exact.length > 1) return { error: '弹层里有好几个同名的选项，分不清，没有选', options: opts.slice(0, 30).map((o) => xd.scrub((o.innerText || o.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40))) };
     const loose = opts.filter((o) => textOf(o).includes(norm(want)));
-    const hit = opts.find((o) => textOf(o) === norm(want)) || (loose.length === 1 ? loose[0] : null);
+    const hit = exact[0] || (loose.length === 1 ? loose[0] : null);
     if (!hit) return { error: '弹出的选项里没有这一项（或有好几个相近的），没有选', options: opts.slice(0, 30).map((o) => xd.scrub((o.innerText || o.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40))) };
     // 等待之后再复查：下拉本身还是读页时那个，选项没被盖住
     if (!el.isConnected || (found.fp && !xd.sameFp(found.fp, xd.fingerprint(el), true))) return { error: '等待期间这个下拉变了，没有选。请重新读网页' };

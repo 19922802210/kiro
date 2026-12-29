@@ -68,13 +68,11 @@ export function judge(info, { name, args = {}, trusted, userMessage = '' }) {
 
   if (name === 'type_text') {
     const text = String(args.text ?? '');
-    if (!info.typing) return ask('不是文字框');
-    if (!info.searchField) return ask('不是本站搜索框');
-    if (!info.form || info.form.method !== 'get' || originOf(info.form.action) !== info.origin) return ask('搜索框不是同源 GET');
+    if (!info.plainField) return ask('不是普通文本框（下拉、可编辑区域等一律问）');
     if (!text.trim() || text.length > 200) return ask('输入为空或太长');
     if (!userMessage.includes(text)) return ask('要输入的字不在你这条消息里');
     if (/\d{13,19}/.test(text.replace(/[\s-]/g, '')) || /\d{17}[\dXx]/.test(text)) return ask('输入像卡号或证件号');
-    return auto('搜索框，输入的字来自你的消息');
+    return auto('普通文本框，输入的字来自你的消息');
   }
 
   // click

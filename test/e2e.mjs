@@ -661,14 +661,23 @@ try {
     true,
   );
   assert.equal(await site.title(), '信任测试');
-  // 必问：POST 的 q 框、非搜索框；模型凭空填的内容；页面脚本因此收不到任何数据
-  assert.equal(await trustRun('填 小丁', typeInto('#fq', '小丁')), true, 'POST 表单的 q 框');
-  assert.equal(await trustRun('填 小丁', typeInto('#plain', '小丁')), true, '普通框');
-  assert.equal(await trustRun('搜一下资料', typeInto('#q', 'me@example.com')), true, '模型凭空写的字');
+  // 自动：框是普通文本框、字在用户消息里原样出现（POST 表单里的框也行，提交仍会问）
+  assert.equal(await trustRun('填 小丁', typeInto('#fq', '小丁')), false, '普通框填原话');
+  assert.equal(await site.inputValue('#fq'), '小丁');
+  assert.equal(await trustRun('备注写 小丁', typeInto('#plain', '小丁')), false, '普通框填原话');
+  assert.equal(await site.inputValue('#plain'), '小丁');
+  assert.ok((await panel.textContent(`${visible} .chat`)).includes('信任档，自动执行（第 1 步）：在「'), '填字之前先写进对话');
+  const leaksBefore = [...leaks];
+  // 必问：模型凭空写的字、卡号、证件号形状；页面脚本因此收不到新数据
+  const idLike = `${'1'.repeat(17)}X`;
+  assert.equal(await trustRun('搜一下资料', typeInto('#q', 'me@example.com')), true, '模型凭空写的字（搜索框）');
+  assert.equal(await trustRun('填一下', typeInto('#plain', 'me@example.com')), true, '模型凭空写的字（普通框）');
+  assert.equal(await trustRun('填 4242 4242 4242 4242', typeInto('#plain', '4242 4242 4242 4242')), true, '卡号');
+  assert.equal(await trustRun(`填 ${idLike}`, typeInto('#plain', idLike)), true, '证件号形状');
   assert.equal(await site.inputValue('#plain'), '');
-  assert.equal(await site.inputValue('#q'), '');
-  assert.deepEqual(leaks, [], '页面脚本没收到任何输入');
-  // 点完发现换了源：本轮之后每步问，并写明
+  assert.deepEqual(leaks, leaksBefore, '被拦的输入页面脚本没收到');
+  // 提交按钮照旧问
+  assert.equal(await trustRun('提交', clickOn('#fgo')), true, 'POST 表单的提交按钮');  // 点完发现换了源：本轮之后每步问，并写明
   assert.equal(await trustRun('点链接', clickOn('#evlink'), READ, clickOn('#ok2')), true, '换源之后要问');
   await panel.getByText('点击之后页面到了别的网站').waitFor();
   // 拒绝一次，本轮退回每步问；之后一个新的消息又能自动

@@ -54,6 +54,8 @@ globalThis.__xdInspect = (el) => {
     };
   }
   const nameOnly = /^(q|s|search|query|keyword|kw|wd)$/i.test(texts.name);
+  // 普通文本框：input 的 text/search/email/tel/url/number（无 type 也算）或 textarea；可编辑区域、下拉不算
+  const plainField = !el.isContentEditable && (tag === 'textarea' || (tag === 'input' && ['', 'text', 'search', 'email', 'tel', 'url', 'number'].includes(type)));
   const searchField = typing && (type === 'search' || attr('role') === 'searchbox' || nameOnly) && !!form && formInfo.fields === 1 && !formInfo.hasPassword;
   return {
     origin: location.origin,
@@ -71,5 +73,6 @@ globalThis.__xdInspect = (el) => {
     inDialog: !!el.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]'),
     sensitive,
     searchField,
+    plainField,
   };
 };

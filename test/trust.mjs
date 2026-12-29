@@ -65,12 +65,16 @@ asks(judge(link(`${O}/p2`), { name: 'click', args: {}, trusted: new Set() }), '�
 asks(judge(null, { name: 'click', args: {}, trusted }), '找不到元素');
 
 // 输入：搜索框 + 原文在用户消息里
-const q = (extra = {}) => el({ tag: 'input', typing: true, type: 'search', searchField: true, form: searchForm, texts: { name: 'q' }, ...extra });
+const q = (extra = {}) => el({ tag: 'input', typing: true, plainField: true, type: 'search', searchField: true, form: searchForm, texts: { name: 'q' }, ...extra });
 auto(type(q(), '小丁', '帮我搜一下 小丁 的资料'), '搜索框+原文');
 asks(type(q(), '小丁', '帮我搜资料'), '原文不在消息里');
 asks(type(q(), 'a@b.c', '帮我搜资料'), '凭空邮箱');
-asks(type(q({ searchField: false }), '小丁', '小丁'), '不是搜索框');
-asks(type(q({ form: { ...searchForm, method: 'post' } }), '小丁', '小丁'), 'POST 的 q 框');
+auto(type(q({ searchField: false, form: null }), '小丁', '请填 小丁'), '普通框填原话');
+auto(type(q({ form: { ...searchForm, method: 'post' } }), '小丁', '小丁'), 'POST 表单里的普通框也行（提交仍问）');
+asks(type(q({ searchField: false, form: null }), '小丁', '请填别的'), '普通框凭空编的字');
+asks(type(q({ plainField: false }), '小丁', '小丁'), '下拉/可编辑区域');
+asks(type(q({ texts: { name: 'note', placeholder: '提交' } }), '小丁', '小丁'), '框的文字有危险词');
+asks(type(q({ origin: 'http://b.test:1' }), '小丁', '小丁'), '别的源的框');
 asks(type(q({ sensitive: true }), '小丁', '小丁'), '敏感框');
 asks(type(q(), '4111 1111 1111 1111', '4111 1111 1111 1111'), '卡号');
 const idLike = `${'1'.repeat(17)}X`; // 18 位、末位 X，形状像证件号

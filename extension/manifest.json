@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "小丁网页助手",
+  "version": "0.2.0",
+  "description": "侧边栏里的 AI 网页助手：读网页、填表、点按钮，动手前先问你。",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "storage", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "panel.html" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": {
+    "default_title": "打开小丁网页助手",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  }
+}

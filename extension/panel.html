@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>小丁网页助手</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header>
+    <strong>小丁网页助手</strong>
+    <span>
+      <button id="clear" type="button">新对话</button>
+      <button id="toggle-log" type="button">记录</button>
+      <button id="toggle-settings" type="button">设置</button>
+    </span>
+  </header>
+
+  <form id="settings" hidden>
+    <label>服务商<select name="provider"></select></label>
+    <small id="provider-hint"></small>
+    <label>接口地址<input name="baseUrl" placeholder="https://api.deepseek.com"></label>
+    <label>密钥 (API Key)<input name="apiKey" type="password" autocomplete="off"></label>
+    <label>模型名<input name="model" placeholder="选好服务商会自动填"></label>
+    <div><button id="test" type="button">测试连接</button> <span id="test-result" role="status"></span></div>
+    <small>网页内容会发给这个接口。密钥只存在本机浏览器里。</small>
+    <label>连接密钥（让你的 AI 软件控制浏览器时才填）<input name="bridgeToken" type="password" autocomplete="off"></label>
+    <label>连接端口<input name="bridgePort" type="number" placeholder="8765"></label>
+    <button>保存</button>
+  </form>
+
+  <ul id="log" hidden></ul>
+  <main id="chat"></main>
+
+  <form id="composer">
+    <textarea id="input" rows="3" placeholder="要我做什么？例如：总结这个网页"></textarea>
+    <div>
+      <button id="stop" type="button" hidden>停止</button>
+      <button id="send">发送</button>
+    </div>
+  </form>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

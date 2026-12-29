@@ -246,6 +246,21 @@ async function runTool(s, name, args, opts = {}) {
   try {
     result = await inject(tabId, actOnPage, [PAGE_ACTIONS[name], local, args.text ?? args.direction ?? null, expectHref, opts.sig ?? null, { key: args.key, option: args.option }], frameId);
     await sleep(800);
+    // 点击/回车可能触发跳转，但跳转开始得慢（表单提交、脚本里再跳）。再看最多 2 秒：开始加载了就等它加载完，
+    // 这样回报的“页面变没变”才准，模型不会因为“没变”去再点一次提交。
+    if (result?.ok && (name === 'click' || name === 'press_key')) {
+      const startUrl = (await chrome.tabs.get(tabId)).url;
+      for (let i = 0; i < 8; i++) {
+        const t = await chrome.tabs.get(tabId);
+        if (t.status === 'loading' || t.url !== startUrl) {
+          await waitForLoad(tabId);
+          result.navigated = true;
+          break;
+        }
+        if (opened.length) break;
+        await sleep(200);
+      }
+    }
     // 点了 target=_blank 的链接却没有新标签（弹窗被浏览器挡了）：照批准过的网址自己开一个
     const link = s.kinds.get(String(args.ref));
     if (name === 'click' && result?.ok && !opened.length && link?.kind === '链接' && link.target && /^https?:/.test(link.href || '')) {
@@ -266,8 +281,8 @@ async function runTool(s, name, args, opts = {}) {
   }
   if (reports && result && !result.error) {
     const after = await digest(tabId);
-    result.pageChanged = result.newTab ? true : before !== after;
-    if (!result.pageChanged) result.hint = '网页看起来没有变化；这一步可能没起作用';
+    result.pageChanged = result.newTab || result.navigated ? true : before !== after;
+    if (!result.pageChanged) result.hint = '网页看起来没有变化；这一步可能没起作用。不要再点同一个提交按钮，先 read_page 看看，或在输入框里 press_key Enter';
   }
   record(s, `${describe(s, name, args)} → ${result.error || '完成'}`);
   return result;

@@ -22,6 +22,31 @@ export function readPage() {
     }
     return out;
   };
+  const byIds = (el, attr) =>
+    (el.getAttribute(attr) || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((i) => el.getRootNode().getElementById?.(i)?.textContent || '')
+      .join(' ')
+      .trim();
+  const isCombo = (el) => el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-haspopup');
+  // 没名字的下拉：用占位字、外层的 aria-labelledby、前面挨着的文字（最多往上找 4 层）。
+  // 不用下拉当前显示的值（那是用户选的内容）。
+  const comboLabel = (el) => {
+    let n = el;
+    for (let i = 0; i < 5 && n; i++, n = n.parentElement) {
+      const ph = n.querySelector?.('[class*="placeholder"]');
+      if (ph && ph.textContent.trim()) return ph.textContent;
+      const lb = byIds(n, 'aria-labelledby');
+      if (lb) return lb;
+      for (let p = n.previousElementSibling, k = 0; p && k < 2; p = p.previousElementSibling, k++) {
+        if (p.matches('input,textarea,select,[contenteditable]') || p.querySelector('input,textarea,select,[contenteditable],[role=combobox]')) break;
+        const t = (p.innerText || '').trim();
+        if (t && t.length <= 40) return t;
+      }
+    }
+    return '';
+  };
   // 候选：选择器命中的 + 鼠标样式是手形、而且上一层不是手形的（常见的 div 做的按钮）
   const seen = new Set(xd.deepAll(base));
   const pointer = [];
@@ -59,6 +84,8 @@ export function readPage() {
       el.getAttribute('aria-label') ||
       labelText(el.labels?.[0]) ||
       el.getAttribute('placeholder') ||
+      byIds(el, 'aria-labelledby') ||
+      (isCombo(el) ? comboLabel(el) : '') ||
       (isTyping || el.tagName === 'SELECT' ? '' : el.innerText) ||
       (type === 'submit' || type === 'button' ? el.value : '') ||
       el.getAttribute('name') ||
@@ -274,22 +301,60 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true };
     }
-    // 自定义下拉：先像真人那样“按下去”打开，再在页面里找选项
-    const OPTION = '[role=option],[role=menuitem],[role=treeitem],[role=listitem],[class*="select-item"],[class*="option"],[class*="dropdown"] li,[class*="menu"] li,[class*="select"] li';
-    const visibleOptions = () => xd.deepAll(OPTION).filter((o) => o.getClientRects().length > 0 && o !== el && !o.contains(el) && !el.contains(o));
-    let opts = visibleOptions();
+    // 自定义下拉：先像真人那样“按下去”打开，等弹层出来（最多约 1 秒），只在这个弹层里找选项。
+    // 弹层 = 下拉自己 aria-controls/aria-owns 指向的、或点开之后才出现的 listbox/下拉层。页面别处的菜单不算。
+    const shown = (n) => {
+      const r = n.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== 'hidden';
+    };
+    const POPUP = '[role=listbox],[role=menu],[role=tree],[role=grid],[class*="dropdown"],[class*="popup"],[class*="popover"],[class*="listbox"],[class*="select-menu"],[class*="options"]';
+    const OPTION = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=treeitem],[class*="option"],[class*="item"],li';
+    const linked = () => {
+      const ids = `${el.getAttribute('aria-controls') || ''} ${el.getAttribute('aria-owns') || ''}`.split(/\s+/).filter(Boolean);
+      return ids.map((i) => el.getRootNode().getElementById?.(i) || document.getElementById(i)).filter(Boolean);
+    };
+    const popupsNow = () => [...linked(), ...xd.deepAll(POPUP)].filter((p) => shown(p) && !p.contains(el) && !el.contains(p));
+    const before = new Set(popupsNow());
+    const textOf = (o) => norm(o.innerText || o.textContent || '');
+    // 一个弹层里的选项：可见、有字、里面不再套着别的选项（取最里层）
+    const optionsIn = (popups) => {
+      const out = [];
+      for (const p of popups) {
+        for (const o of p.querySelectorAll(OPTION)) {
+          if (!shown(o) || !textOf(o) || o.getAttribute('aria-disabled') === 'true') continue;
+          if ([...o.querySelectorAll(OPTION)].some((c) => shown(c) && textOf(c))) continue;
+          if (!out.includes(o)) out.push(o);
+        }
+      }
+      return out;
+    };
+    const wasOpen = el.getAttribute('aria-expanded') === 'true';
+    const pick = () => {
+      // 刚打开的弹层；已经开着的下拉，用它自己指向的那个
+      const fresh = popupsNow().filter((p) => !before.has(p));
+      const own = linked().filter((p) => shown(p));
+      return optionsIn(fresh.length ? fresh : wasOpen ? own : []);
+    };
+    let opts = wasOpen ? pick() : [];
     if (!opts.length) {
       fullClick(el);
-      for (let i = 0; i < 8 && !(opts = visibleOptions()).length; i++) await sleep(100);
+      for (let i = 0; i < 12 && !(opts = pick()).length; i++) await sleep(100);
     }
-    const textOf = (o) => norm(o.innerText || o.textContent || '');
-    const hit = opts.find((o) => textOf(o) === norm(want)) || opts.find((o) => textOf(o).includes(norm(want)));
-    if (!hit) return { error: '没有找到这个选项', options: opts.slice(0, 30).map((o) => xd.scrub((o.innerText || o.textContent || '').trim().slice(0, 40))) };
+    if (!opts.length) return { error: '点开以后没有看到下拉选项，没有选。可以先 click 这个下拉，再 read_page 看看' };
+    const loose = opts.filter((o) => textOf(o).includes(norm(want)));
+    const hit = opts.find((o) => textOf(o) === norm(want)) || (loose.length === 1 ? loose[0] : null);
+    if (!hit) return { error: '弹出的选项里没有这一项（或有好几个相近的），没有选', options: opts.slice(0, 30).map((o) => xd.scrub((o.innerText || o.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40))) };
+    // 等待之后再复查：下拉本身还是读页时那个，选项没被盖住
+    if (!el.isConnected || (found.fp && !xd.sameFp(found.fp, xd.fingerprint(el), true))) return { error: '等待期间这个下拉变了，没有选。请重新读网页' };
     hit.scrollIntoView({ block: 'nearest' });
-    const saved = el;
-    fullClick(hit);
-    void saved;
-    return { ok: true };
+    const r = hit.getBoundingClientRect();
+    const t = topAt(r.left + r.width / 2, r.top + r.height / 2);
+    if (t && t !== hit && !hit.contains(t) && !t.contains(hit)) return { error: `这个选项被别的元素盖住了（${t.tagName.toLowerCase()}），没有选` };
+    const at = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true, composed: true, view: window };
+    for (const ty of ['pointerdown', 'mousedown']) hit.dispatchEvent(new (ty.startsWith('pointer') ? PointerEvent : MouseEvent)(ty, { ...at, button: 0, buttons: 1 }));
+    for (const ty of ['pointerup', 'mouseup']) hit.dispatchEvent(new (ty.startsWith('pointer') ? PointerEvent : MouseEvent)(ty, { ...at, button: 0 }));
+    hit.click();
+    return { ok: true, chose: xd.scrub(textOf(hit).slice(0, 40)) };
   }
   if (action === 'press') {
     const KEYS = {

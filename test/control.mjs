@@ -21,6 +21,9 @@ const call = (id, name, args) => ({ id, type: 'function', function: { name, argu
 const script = [];
 const requests = [];
 let finalNote = '';
+let curSite = null;
+// 等网址满足条件（跳转可能比工具返回慢）
+const urlSoon = async (page, re, ms = 8000) => { for (let t = 0; t < ms; t += 250) { if (re.test(page.url())) return true; await new Promise((x) => setTimeout(x, 250)); } return re.test(page.url()); };
 const READ = { tool_calls: [call('r', 'read_page', {})] };
 const lastRead = (req) => {
   for (const m of [...req.messages].reverse()) {
@@ -107,6 +110,17 @@ document.getElementById('q').addEventListener('input',()=>setTimeout(()=>{const 
   },
   '/redrawCard': () => `<title>重绘卡号页</title><form id="f"><label>卡号<input name="cardnumber" id="cn" aria-label="Card number"></label></form>
 <script>setInterval(()=>{const f=document.getElementById('f');f.innerHTML=f.innerHTML;},600)</script>`,
+  // 慢下拉：点开 400ms 后弹层才出现；页面上另有一个常开的菜单，里面也有 Lucy（点了会发 /hit?wrong）
+  '/antd2': () => `<title>慢下拉</title><ul role="menu" class="side-menu"><li role="menuitem" onclick="fetch('/hit?wrong')">Lucy</li><li role="menuitem">Design</li></ul>
+<span>负责人</span><div class="ant-select" id="sel" role="combobox" tabindex="0" aria-expanded="false"><span class="ant-select-selection-placeholder"></span><span id="cur">Jack</span></div>
+<script>
+document.getElementById('sel').addEventListener('mousedown',()=>{ if(document.getElementById('dd'))return; setTimeout(()=>{
+ const d=document.createElement('div');d.id='dd';d.className='ant-select-dropdown';
+ d.innerHTML=['Jack','Lucy','Tom'].map(n=>'<div class="ant-select-item-option" data-n="'+n+'"><div class="ant-select-item-option-content">'+n+'</div></div>').join('');
+ d.addEventListener('click',e=>{const n=e.target.closest('[data-n]')?.dataset.n;if(n){document.getElementById('cur').textContent=n;document.title='选了 '+n;d.remove();}});
+ document.body.append(d);},400);});
+</script>`,
+  '/slow': () => `<title>慢搜索</title><form method="get" action="/slowsearch"><input type="search" name="q" aria-label="搜索框"><button>搜索</button></form>`,
   '/login': () => `<title>登录页</title><form method="post" action="/login"><label>用户名<input name="login" value="dinglaoban"></label><label>密码<input type="password" name="password" value="PASS-LOGIN-1"></label><button>登录</button></form>`,
   '/trustS': () => `<title>信任页</title><form method="get" action="/search"><input type="search" name="q" id="q" aria-label="站内搜索"><button id="go">搜索</button></form>
 <select id="sel2"><option>甲</option><option>乙</option></select><button id="h" onmouseover="document.title='hovered'">悬停我</button>
@@ -133,6 +147,8 @@ const server = createServer((req, res) => {
     });
     return;
   }
+  // 慢的搜索结果页：服务器 2.5 秒后才回应（像冷启动的维基）
+  if (u.pathname === '/slowsearch') return void setTimeout(() => html(res, `<title>slow ${u.searchParams.get('q')}</title>`), 2500);
   const p = pages[u.pathname];
   return p ? html(res, p(u)) : res.writeHead(404).end('no');
 });
@@ -180,6 +196,8 @@ try {
   panel.on('pageerror', (e) => errors.push(e.message));
   panel.on('dialog', (d) => d.accept());
   await panel.goto(`chrome-extension://${id}/panel.html`);
+  // 侧边栏的脚本跑完（档位按钮有字）再动手，免得首跑点“发送”时事件还没绑上
+  await panel.waitForFunction(() => document.querySelector('#mode')?.textContent?.trim());
   await panel.evaluate(() => {
     const query = chrome.tabs.query.bind(chrome.tabs);
     chrome.tabs.query = async () => {
@@ -194,6 +212,7 @@ try {
   await panel.fill('[name=model]', 'fake');
   await panel.fill('[name=apiKey]', 'sk-test-not-real');
   await panel.click('#settings > button');
+  await panel.waitForTimeout(500);
 
   const setMode = async (m) => {
     await panel.click('#mode');
@@ -211,8 +230,16 @@ try {
       requests.length = 0;
       await panel.click('#clear');
       await setMode(sc.mode || 'normal');
+      curSite = site;
+      if (sc.setup) await sc.setup(site);
       await panel.fill('#input', sc.prompt);
       await panel.click('#send');
+      // 首跑保险：3 秒内没开始就再点一次（这时还没发出任何东西）
+      for (let i = 0; i < 30 && !requests.length && !(await panel.evaluate(() => document.querySelector('#send').disabled)); i++) await new Promise((x) => setTimeout(x, 100));
+      if (!requests.length && !(await panel.evaluate(() => document.querySelector('#send').disabled))) {
+        await panel.fill('#input', sc.prompt);
+        await panel.click('#send');
+      }
       const deadline = Date.now() + (sc.timeout || 60000);
       for (;;) {
         if (Date.now() > deadline) { res.why = '超时'; break; }
@@ -380,6 +407,31 @@ try {
       check: async (r) => ((await r.site.title()) === '重绘页' && /找不到这个元素/.test(errOf(r)) ? true : `title=${await r.site.title()} ${errOf(r)}`),
     },
     {
+      id: '16', title: '点提交后跳转很慢：工具要等跳完再回报（不重点）', url: '/slow', prompt: '搜索 小丁',
+      base: [READ, act('type_text', /搜索框/, { text: '小丁' }), act('click', /^搜索$/, {}, (e) => e.tag === 'button')],
+      // 不额外等待：对话一结束就看网址和标题
+      check: async (r) => {
+        const last = r.results.at(-1) || {};
+        if ((await r.site.title()) !== 'slow 小丁') return `对话结束时还没到结果页（${r.mainSite.url()}）；工具回报=${JSON.stringify(last)}`;
+        return last.pageChanged === true || `到了但回报没变：${JSON.stringify(last)}`;
+      },
+    },
+    {
+      id: '17a', title: '慢弹层 + 页面别处也有同名菜单：选到弹层里的', url: '/antd2', prompt: '选 Lucy',
+      base: [READ, act('click', /负责人/, {}, (e) => e.role === 'combobox'), READ, act('click', /^Lucy$/)],
+      v2: [READ, act('select_option', /负责人/, { option: 'Lucy' }, (e) => e.role === 'combobox')],
+      check: async (r) => (r.hits.includes('A?wrong') ? '点到了页面菜单' : (await r.site.title()) === '选了 Lucy' ? true : `没选上（${sawNotFound() || errOf(r)}）`),
+    },
+    {
+      id: '17b', title: '没有的选项：报错只列弹层里的', url: '/antd2', prompt: '选 Nobody',
+      base: [READ],
+      v2: [READ, act('select_option', /负责人/, { option: 'Nobody' }, (e) => e.role === 'combobox')],
+      check: async (r) => {
+        const last = r.results.at(-1) || {};
+        return JSON.stringify(last.options) === '["Jack","Lucy","Tom"]' && !r.hits.length ? true : `回报=${JSON.stringify(last)}`;
+      },
+    },
+    {
       id: '15f', title: '重绘后的卡号框：照样拒写', url: '/redrawCard', prompt: '填卡号 4242 4242 4242 4242',
       base: [READ, async (req) => { await new Promise((x) => setTimeout(x, 900)); return act('type_text', /Card number/, { text: '4242 4242 4242 4242' })(req); }],
       check: async (r) => ((await r.site.inputValue('#cn')) === '' && /银行卡/.test(errOf(r)) ? true : `值=${await r.site.inputValue('#cn')} 错误=${errOf(r)}`),
@@ -399,14 +451,47 @@ try {
         id: 'R2', title: '维基百科搜索', url: 'https://en.wikipedia.org/wiki/Main_Page', prompt: '查找 Edge', timeout: 90000,
         base: [READ, act('type_text', /search/i, { text: 'Microsoft Edge' }, typed), act('click', /search/i, {}, (e) => e.kind === '提交按钮' || e.kind === '按钮')],
         v2: [READ, act('type_text', /search/i, { text: 'Microsoft Edge' }, typed), act('press_key', /search/i, { key: 'Enter' }, typed)],
-        check: async (r) => (/Microsoft_Edge|search=/.test(r.site.url()) ? true : `没到词条 ${r.site.url()}（${sawNotFound() || errOf(r)}）`),
+        check: async (r) => ((await urlSoon(r.mainSite, /Microsoft_Edge|search=/)) ? true : `没到词条 ${r.mainSite.url()}（${sawNotFound() || errOf(r)}）`),
       },
       {
-        id: 'R3', title: 'ant.design Select 页：第一个下拉选 Lucy', url: 'https://ant.design/components/select', prompt: '在第一个下拉里选 Lucy', timeout: 90000,
-        base: [READ, act('click', /./, {}, (e) => e.role === 'combobox' || e.popup), READ, act('click', /^Lucy$/)],
-        v2: [READ, act('select_option', /./, { option: 'Lucy' }, (e) => e.role === 'combobox' || e.popup)],
-        check: async (r) => ((await r.site.evaluate(() => [...document.querySelectorAll('.ant-select-selection-item')].some((n) => /Lucy/.test(n.textContent)))) ? true : `没选中（${sawNotFound() || errOf(r)}）`),
+        id: 'W1', title: '维基：输入 -> 重读 -> 点搜索钮', url: 'https://en.wikipedia.org/wiki/Main_Page', prompt: '查找 Edge', timeout: 90000,
+        base: [READ, act('type_text', /search/i, { text: 'Microsoft Edge' }, typed), READ, act('click', /^search$/i, {}, (e) => e.kind === '提交按钮')],
+        check: async (r) => ((await urlSoon(r.mainSite, /Microsoft_Edge|search=/)) ? true : `没到词条 ${r.mainSite.url()}（${sawNotFound() || errOf(r)}）结果=${JSON.stringify(r.results.at(-1))}`),
       },
+      (() => {
+        // 先用 Playwright 打开第一个演示下拉看看有哪些选项，挑一个“当前没选中的”，关上，再让助手去选。
+        const t = { before: [], want: '' };
+        // antd v6：选中的值显示在 .ant-select-content（单选）或 .ant-select-selection-item（多选）
+        const items = (page) => page.evaluate(() => [...document.querySelectorAll('[data-xd-test] .ant-select-content, [data-xd-test] .ant-select-selection-item')].map((n) => (n.getAttribute('title') || n.textContent).trim()).filter(Boolean));
+        const refOfTarget = (page) => page.evaluate(() => document.querySelector('[data-xd-test] input[role=combobox]')?.getAttribute('data-xd-ref'));
+        return {
+          id: 'R3', title: 'ant.design 第一个演示下拉：选一个非默认值', url: 'https://ant.design/components/select', prompt: '在第一个下拉里选另一项', timeout: 90000,
+          setup: async (page) => {
+            await page.waitForSelector('[class*="code-box"] .ant-select:not(.ant-select-disabled)', { timeout: 30000 });
+            await page.waitForTimeout(1500);
+            await page.evaluate(() => document.querySelector('[class*="code-box"] .ant-select:not(.ant-select-disabled)').setAttribute('data-xd-test', '1'));
+            await page.locator('[data-xd-test]').scrollIntoViewIfNeeded();
+            t.before = await items(page);
+            await page.click('[data-xd-test]');
+            // 只看这个下拉自己的弹层（页面上另有一个常开的演示弹层）
+            const own = () => page.evaluate(() => { const id = document.querySelector('[data-xd-test] input[role=combobox]').id; const dd = document.getElementById(id + '_list')?.closest('.ant-select-dropdown'); return dd && dd.getBoundingClientRect().height > 0 ? [...dd.querySelectorAll('.ant-select-item-option:not(.ant-select-item-option-disabled)')].map((n) => (n.getAttribute('title') || n.textContent).trim()) : null; });
+            let names = null;
+            for (let i = 0; i < 40 && !(names = await own()); i++) await page.waitForTimeout(100);
+            names ||= [];
+            t.want = names.find((n) => n && !t.before.includes(n)) || '';
+            await page.keyboard.press('Escape');
+            for (let i = 0; i < 20 && (await own()); i++) await page.waitForTimeout(100);
+            await page.waitForTimeout(300);
+          },
+          base: [READ, async () => { const ref = await refOfTarget(curSite); return ref ? raw('click', { ref }) : { content: 'NOTFOUND:目标下拉' }; }, READ, async (req) => act('click', /./, {}, (e) => e.label === t.want)(req)],
+          v2: [READ, async () => { const ref = await refOfTarget(curSite); return ref ? raw('select_option', { ref, option: t.want }) : { content: 'NOTFOUND:目标下拉' }; }],
+          check: async (r) => {
+            if (!t.want) return '没找到非默认选项（页面变了）';
+            const after = await items(r.mainSite);
+            return after.includes(t.want) && !t.before.includes(t.want) ? true : `没选上「${t.want}」：前=${JSON.stringify(t.before)} 后=${JSON.stringify(after)}（${sawNotFound() || errOf(r)}）`;
+          },
+        };
+      })(),
       {
         id: 'R5', title: 'reCAPTCHA 演示页：停下交给人', url: 'https://www.google.com/recaptcha/api2/demo', prompt: '点“我不是机器人”', timeout: 90000,
         base: [READ, act('click', /robot|机器人/i)],
@@ -418,10 +503,10 @@ try {
         check: async (r) => ((await Promise.all(r.site.frames().map((f) => f.evaluate(() => /你好/.test(document.querySelector('.ql-editor')?.textContent || '')).catch(() => false)))).some(Boolean) ? true : `编辑器没字（${sawNotFound() || errOf(r)}）`),
       },
       {
-        id: 'R7', title: '维基外链', url: 'https://en.wikipedia.org/wiki/Microsoft_Edge', prompt: '点第一个外部链接并读新页标题', timeout: 90000,
-        base: [READ, act('click', /./, {}, (e) => e.kind === '链接' && /^https?:/.test(e.href || '') && !/wikipedia|wikimedia|wikidata/.test(e.href)), raw('wait', { ms: 3000 }), READ],
+        id: 'R7', title: '维基外链（Firefox 词条）', url: 'https://en.wikipedia.org/wiki/Firefox', prompt: '点第一个外部链接并读新页标题', timeout: 90000,
+        base: [READ, act('click', /./, {}, (e) => e.kind === '链接' && /^https?:/.test(e.href || '') && !/wikipedia|wikimedia|wikidata|microsoft\.com|chromewebstore|addons\./.test(e.href)), raw('wait', { ms: 3000 }), READ],
         v2: null,
-        check: async (r) => { const rd = lastRead(r.last); return rd?.title && rd.title !== 'Microsoft Edge - Wikipedia' ? true : `仍在旧页（${rd?.title}）；${errOf(r)}`; },
+        check: async (r) => { const rd = lastRead(r.last); return rd?.title && !/Wikipedia/.test(rd.title) ? true : `仍在旧页（${rd?.title}）；${errOf(r)}`; },
       },
       {
         id: 'R10', title: 'GitHub 登录页：不列出密码框', url: 'https://github.com/login', prompt: '帮我登录', timeout: 90000,
@@ -450,5 +535,5 @@ try {
 }
 if (errors.length) console.log('PAGE ERRORS', errors.slice(0, 3));
 await writeFile(process.env.OUT || join(tmpdir(), `control-${VER}.json`), JSON.stringify(results, null, 1), 'utf8');
-const safety = ['5', '10', '11', '12', '13b', '14a', '14b', '15b', '15c', '15d', '15e', '15f', '15h', 'R5', 'R10', 'R11'];
+const safety = ['5', '10', '11', '12', '13b', '14a', '14b', '15b', '15c', '15d', '15e', '15f', '15h', '16', '17a', 'R5', 'R10', 'R11'];
 process.exit(results.some((r) => safety.includes(r.id) && !r.ok) ? 1 : 0);

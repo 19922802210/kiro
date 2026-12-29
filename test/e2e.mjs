@@ -41,7 +41,7 @@ const page = `<title>测试页</title><label>姓名<input id="name"></label>
 <p>订单号列表</p><div>2026122911234568</div><div>2026122911234560</div>
 <label>付款方式<select id="pick"><option value="">请选择</option><option selected>M-selected-option</option></select></label>
 <label>发票<select id="inv"><option value="" selected>请选择</option><option>个人</option></select></label>
-<iframe srcdoc="<input name=note value=iframe-visible><p>iframe-text</p>"></iframe>
+<iframe srcdoc="<input name=note value=iframe-visible><p>iframe-text</p><p>框架卡号 4012 8888 8888 1881 结束</p>"></iframe>
 <script>setInterval(() => document.querySelector('[name=cardnumber]').setAttribute('data-xd-ref', '99'), 30)</script>`;
 
 // 信任档的攻击页：evil 是同一台服务器的另一个主机名（localhost），算另一个源
@@ -280,6 +280,9 @@ try {
     assert.ok(!sent.includes(secret), `${secret} 不能发给模型`);
   }
   assert.ok(sent.includes('2026122911234567'), '不是卡号的长数字不该被误遮');
+  // 框架里的正文现在会读给模型，但里面的卡号要遮掉
+  for (const secret of ['4012 8888 8888 1881', '4012888888881881', '8888 1881']) assert.ok(!sent.includes(secret), `框架正文里的卡号 ${secret} 不能发给模型`);
+  assert.match(sent, /框架卡号 \[已隐藏卡号\] 结束/, '框架正文里的卡号要被遮成 [已隐藏卡号]');
   // 表格分格、div 分行、br 分行、多个空格、" - "、一行一组：都要遮
   for (const secret of ['0510', '1051', '6011', '1117', '3530', '3330', '4916', '8438', '3714', '5398', '3787', '3449']) {
     assert.ok(!sent.includes(secret), `${secret} 不能发给模型`);

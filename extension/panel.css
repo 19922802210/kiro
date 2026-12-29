@@ -114,3 +114,16 @@ header button { padding: 2px 9px; font-size: 12px; }
 #composer div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 #send { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; padding: 5px 18px; }
 #send:hover { filter: brightness(1.08); background: var(--accent); }
+
+/* 审批档位：输入框旁的开关，信任档时一直看得见 */
+#mode-wrap { position: relative; margin-right: auto; }
+#mode { border-radius: 999px; padding: 4px 12px; background: var(--surface); }
+#mode[data-mode=trust] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+#composer.trust textarea { border-color: var(--accent); }
+#mode-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 10; width: 260px; display: flex; flex-direction: column; padding: 6px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
+#mode-menu[hidden] { display: none; }
+#mode-menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; border: 0; background: none; text-align: left; padding: 8px 10px; border-radius: 8px; }
+#mode-menu button:hover { background: var(--surface-2); }
+#mode-menu button[aria-checked=true] strong { color: var(--accent); }
+#mode-menu button[aria-checked=true] strong::after { content: ' ✓'; }
+#mode-menu small { color: inherit; opacity: .7; }

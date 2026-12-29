@@ -93,7 +93,7 @@ export async function testConnection(settings, fetchFn = fetch) {
 /**
  * messages 会被原地追加。approve(name, args) 返回 true 才执行需要批准的工具。
  */
-export async function runAgent({ messages, model, runTool, approve, onText, signal, maxSteps = 25 }) {
+export async function runAgent({ messages, model, runTool, approve, onText, signal, maxSteps = 25, needsApproval = async (name) => NEEDS_APPROVAL.has(name) }) {
   for (let step = 0; step < maxSteps; step++) {
     signal?.throwIfAborted();
     const reply = await model(messages, signal);
@@ -109,7 +109,7 @@ export async function runAgent({ messages, model, runTool, approve, onText, sign
         try {
           const name = call.function.name;
           const args = JSON.parse(call.function.arguments || '{}');
-          if (NEEDS_APPROVAL.has(name) && !(await approve(name, args))) result = { error: '用户拒绝了这个操作' };
+          if ((await needsApproval(name, args)) && !(await approve(name, args))) result = { error: '用户拒绝了这个操作' };
           else result = await runTool(name, args);
         } catch (e) {
           result = { error: e.message };

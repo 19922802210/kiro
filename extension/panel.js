@@ -1,6 +1,7 @@
 import { SYSTEM_PROMPT, NEEDS_APPROVAL, callModel, chatUrl, runAgent, testConnection } from './agent.js';
 import { PROVIDERS, SITES, isMimoPlan } from './providers.js';
-import { readPage, actOnPage } from './page.js';
+import { readPage, actOnPage, inspectPage } from './page.js';
+import { judge, originOf, MAX_AUTO } from './trust.js';
 import { embedRules } from './embed.js';
 
 const $ = (id) => document.getElementById(id);
@@ -29,7 +30,7 @@ function makeState(tab) {
   pane.className = `pane ${tab.type}`;
   pane.dataset.id = tab.id;
   pane.hidden = true;
-  const s = { tab, pane, abort: null, target: null, labels: new Map(), kinds: new Map() };
+  const s = { tab, pane, abort: null, target: null, labels: new Map(), kinds: new Map(), trusted: new Set() };
   if (tab.type === 'site') {
     const frame = document.createElement('iframe');
     frame.allow = 'clipboard-read; clipboard-write';
@@ -119,7 +120,7 @@ async function activeTab() {
 
 async function inject(tabId, func, args = []) {
   // 先装银行卡保护（在扩展自己的隔离环境里，网页脚本改不到），再跑真正的读/写
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['guard.js'] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['guard.js', 'inspect.js'] });
   const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
   return result;
 }
@@ -132,7 +133,7 @@ async function checkedTarget(s) {
   return tab.id;
 }
 
-async function runTool(s, name, args) {
+async function runTool(s, name, args, opts = {}) {
   if (name === 'read_page') {
     const tab = await activeTab();
     const page = await inject(tab.id, readPage);
@@ -144,6 +145,7 @@ async function runTool(s, name, args) {
   }
   if (name === 'open_url') {
     const url = new URL(args.url);
+    if (url.username || url.password) throw new Error('网址里带了用户名或密码（像 https://本站@别处/），可能是骗人的写法，不打开。');
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('只能打开 http/https 网址');
     const tab = await activeTab();
     await chrome.tabs.update(tab.id, { url: url.href });
@@ -156,7 +158,9 @@ async function runTool(s, name, args) {
   if (!actions[name]) throw new Error(`没有这个工具：${name}`);
   const tabId = name === 'scroll' ? (await activeTab()).id : await checkedTarget(s);
   const expectHref = name === 'click' ? s.kinds.get(String(args.ref))?.href ?? '' : null;
-  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null, expectHref]);
+  opts.signal?.throwIfAborted(); // 停止按钮：注入网页之前再查一次
+  if (name !== 'scroll') record(s, `将要：${describe(s, name, args)}`); // 先记，再动手
+  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null, expectHref, opts.sig ?? null]);
   record(s, `${describe(s, name, args)} → ${result.error || '完成'}`);
   await sleep(800);
   return result;
@@ -180,10 +184,118 @@ function describe(s, name, args) {
   return `滚动：${args.direction}`;
 }
 
+// ---------- 审批档位：normal（常规，默认）/ trust（信任） ----------
+// 档位只存在这里和 chrome.storage.local，不是模型的工具，网页读不到也改不了。外部桥（serve）完全不看档位。
+let mode = 'normal';
+const MODES = { normal: ['常规', '更改前会先询问。'], trust: ['信任', '只在有风险的操作时询问。'] };
+
+function showMode() {
+  $('mode').textContent = `${mode === 'trust' ? '🛡 ' : ''}${MODES[mode][0]}`;
+  $('mode').dataset.mode = mode;
+  $('composer').classList.toggle('trust', mode === 'trust');
+  for (const b of $('mode-menu').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+}
+
+async function setMode(next) {
+  mode = next === 'trust' ? 'trust' : 'normal';
+  showMode();
+  await chrome.storage.local.set({ approveMode: mode });
+}
+
+for (const [id, [name, hint]] of Object.entries(MODES)) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.role = 'menuitemradio';
+  b.dataset.mode = id;
+  const strong = document.createElement('strong');
+  strong.textContent = name;
+  const small = document.createElement('small');
+  small.textContent = hint;
+  b.append(strong, small);
+  b.onclick = () => {
+    $('mode-menu').hidden = true;
+    setMode(id);
+  };
+  $('mode-menu').append(b);
+}
+$('mode').onclick = () => ($('mode-menu').hidden = !$('mode-menu').hidden);
+
+// 每一轮（用户发一条消息到模型答完）的信任档状态
+function newRound(userMessage) {
+  return { userMessage, auto: 0, tight: false, sig: null, capped: false };
+}
+
+// 需不需要问：常规档和现在一样（点击、输入、打开网址都问）；信任档只有白名单里的才免问
+async function needsApprovalFor(s, round, name, args, signal) {
+  round.sig = null;
+  s.askWhy = '';
+  if (!NEEDS_APPROVAL.has(name)) return false;
+  if (mode !== 'trust' || round.tight || name === 'open_url') return true;
+  if (round.auto >= MAX_AUTO) {
+    if (!round.capped) {
+      round.capped = true;
+      show(s, `信任档这一轮已经自动做了 ${MAX_AUTO} 步，之后每步都问。`);
+    }
+    return true;
+  }
+  try {
+    signal.throwIfAborted();
+    const tabId = await checkedTarget(s);
+    const info = await inject(tabId, inspectPage, [args.ref]); // 此刻的真实页面
+    signal.throwIfAborted();
+    const verdict = judge(info, { name, args, trusted: s.trusted, userMessage: round.userMessage });
+    if (!verdict.auto) {
+      s.askWhy = verdict.reason; // 写在审批卡上：信任档为什么还要问
+      return true;
+    }
+    round.auto++;
+    round.sig = JSON.stringify(info);
+    show(s, `信任档，自动执行（第 ${round.auto} 步）：${describe(s, name, args)}\n网页：${s.target.url}`);
+    return false;
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    s.askWhy = `检查时出错：${e.message}`;
+    return true; // 任何意外都改成问
+  }
+}
+
+async function runInRound(s, round, name, args) {
+  const sig = round.sig;
+  round.sig = null;
+  const signal = s.abort.signal;
+  let result = await runTool(s, name, args, { sig, signal });
+  if (result?.changed) {
+    // 判断之后页面变了：不点，改成问，本轮之后也每步问
+    round.tight = true;
+    show(s, '这个元素在检查之后变了，没有动手。本轮之后每步都问。');
+    if (!(await approve(s, name, args, signal))) return { error: '用户拒绝了这个操作' };
+    result = await runTool(s, name, args, { signal });
+  }
+  if (mode === 'trust' && name === 'click' && !round.tight) {
+    try {
+      const now = originOf((await activeTab()).url);
+      if (now && !s.trusted.has(now)) {
+        round.tight = true;
+        show(s, `点击之后页面到了别的网站（${now}）。本轮之后每步都问。`);
+      }
+    } catch {
+      round.tight = true;
+    }
+  }
+  return result;
+}
+
+// 卡片上“本站都信任”要信任的源：打开网址看目的地，点链接看链接去向，其余看当前网页
+function originToTrust(s, name, args) {
+  if (name === 'open_url') return originOf(args.url);
+  const href = name === 'click' ? s.kinds.get(String(args.ref))?.href : '';
+  return originOf(href || s.target?.url || '');
+}
+
 function approve(s, name, args, signal) {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve(false);
-    const { div: card, entry } = show(s, `要执行：${describe(s, name, args)}\n网页：${s.target?.url ?? '当前标签页'}\n`, 'bot', true);
+    const { div: card, entry } = show(s, `要执行：${describe(s, name, args)}\n网页：${s.target?.url ?? '当前标签页'}\n${mode === 'trust' && s.askWhy ? `信任档仍要问：${s.askWhy}\n` : ''}`, 'bot', true);
     card.classList.add('approve');
     const done = (ok) => {
       signal.removeEventListener('abort', onAbort);
@@ -202,6 +314,18 @@ function approve(s, name, args, signal) {
       button.textContent = label;
       button.onclick = () => done(ok);
       card.append(button, ' ');
+    }
+    const origin = mode === 'trust' && s.trusted ? originToTrust(s, name, args) : '';
+    if (origin && !s.trusted.has(origin)) {
+      const trust = document.createElement('button');
+      trust.type = 'button';
+      trust.textContent = '本站都信任';
+      trust.title = `允许这一步，并且之后在 ${origin} 上符合自动条件的操作不再问`;
+      trust.onclick = () => {
+        s.trusted.add(origin);
+        done(true);
+      };
+      card.append(trust, ' ');
     }
     card.scrollIntoView({ block: 'nearest' });
   });
@@ -416,12 +540,24 @@ $('composer').onsubmit = async (event) => {
   s.messages.push({ role: 'user', content: text });
   s.abort = new AbortController();
   busy(true);
+  const round = newRound(text);
+  try {
+    // 信任的源 = 这条消息发出时所在网页的源（再加卡片上点过“本站都信任”的）
+    s.trusted.add(originOf((await activeTab()).url));
+  } catch {
+    // 取不到当前网页：没有起始信任源，信任档下每步都问
+  }
   try {
     await runAgent({
       messages: s.messages,
       model: (m, signal) => callModel(settings, m, signal),
-      runTool: (name, args) => runTool(s, name, args),
-      approve: (name, args) => approve(s, name, args, s.abort.signal),
+      runTool: (name, args) => runInRound(s, round, name, args),
+      needsApproval: (name, args) => needsApprovalFor(s, round, name, args, s.abort.signal),
+      approve: async (name, args) => {
+        const ok = await approve(s, name, args, s.abort.signal);
+        if (!ok) round.tight = true; // 拒绝一次，本轮退回每步问
+        return ok;
+      },
       onText: (t) => show(s, t),
       signal: s.abort.signal,
     });
@@ -594,7 +730,11 @@ settingsForm.onsubmit = async (event) => {
 
 // ---------- 启动：读出保存的框；老版本的设置和记录搬进第一个接口框 ----------
 
-const stored = await chrome.storage.local.get(['settings', 'tabs', 'activeTab', 'session']);
+const stored = await chrome.storage.local.get(['settings', 'tabs', 'activeTab', 'session', 'approveMode']);
+mode = stored.approveMode === 'trust' ? 'trust' : 'normal';
+showMode();
+if (mode === 'trust') status('当前是“信任”档：符合条件的操作会自动做。');
+
 global = stored.settings || {};
 if (Array.isArray(stored.tabs) && stored.tabs.length) {
   tabs = stored.tabs;

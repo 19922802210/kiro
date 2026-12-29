@@ -7,7 +7,7 @@ export function readPage() {
   if (!xd) throw new Error('页面保护没有加载，已停止读取');
   document.querySelectorAll('[data-xd-ref]').forEach((el) => el.removeAttribute('data-xd-ref'));
   const typing = 'input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox]';
-  const selector = `a[href],button,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],${typing}`;
+  const selector = `a[href],button,summary,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],${typing}`;
   // label 里的文字，不含里面框的内容（textarea 和 select 的 textContent 就是它们的内容）
   const labelText = (node) => {
     if (!node) return '';
@@ -82,7 +82,13 @@ export function readPage() {
   }
   return { title: xd.scrub(document.title), url: xd.scrub(location.href), text: xd.scrub(text.slice(0, 8000)), elements };
 }
-export function actOnPage(action, ref, value, expectHref) {
+// 信任档：按编号取元素，返回它此刻的真实情况（inspect.js 提供）
+export function inspectPage(ref) {
+  const el = document.querySelector(`[data-xd-ref="${CSS.escape(String(ref))}"]`);
+  return el && globalThis.__xdInspect ? globalThis.__xdInspect(el) : null;
+}
+// expectSig：信任档自动执行时传入；此刻元素的情况和判断时不完全一样，就不动手。
+export function actOnPage(action, ref, value, expectHref, expectSig) {
   if (action === 'scroll') {
     window.scrollBy(0, (value === 'up' ? -1 : 1) * window.innerHeight * 0.8);
     return { ok: true };
@@ -91,6 +97,11 @@ export function actOnPage(action, ref, value, expectHref) {
   if (!xd) return { error: '页面保护没有加载，已停止操作' };
   const el = document.querySelector(`[data-xd-ref="${CSS.escape(String(ref))}"]`);
   if (!el) return { error: '找不到这个元素，请重新读网页' };
+  // 键顺序可能被传输改过，所以按排好序的键比较
+  const stable = (o) => (o && typeof o === 'object' ? `{${Object.keys(o).sort().map((k) => JSON.stringify(k) + ':' + stable(o[k])).join(',')}}` : JSON.stringify(o));
+  if (expectSig && stable(globalThis.__xdInspect?.(el) ?? null) !== stable(JSON.parse(expectSig))) {
+    return { changed: true, error: '这个元素在检查之后变了，没有动手' };
+  }
   if ((el.getAttribute('type') || '').toLowerCase() === 'password') return { error: '不允许操作密码框' };
   // 网页自己的脚本可能给卡号框也贴上 ref，所以这里再查一遍
   if (action === 'type') {

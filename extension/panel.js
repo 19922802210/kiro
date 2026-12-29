@@ -9,6 +9,7 @@ let messages = [{ role: 'system', content: SYSTEM_PROMPT }];
 let abort = null;
 let target = null; // 最近一次 read_page 的标签页和网址
 let labels = new Map();
+let kinds = new Map(); // ref -> { kind, href }：点击会做什么，批准卡片上要写清楚
 let bridging = false; // 正在替外部 AI 软件执行操作
 let bridge = null; // 桥连接的 AbortController
 let view = []; // 聊天区里每一条：{ text, kind, pending }
@@ -58,6 +59,8 @@ async function activeTab() {
 }
 
 async function inject(tabId, func, args = []) {
+  // 先装银行卡保护（在扩展自己的隔离环境里，网页脚本改不到），再跑真正的读/写
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['guard.js'] });
   const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
   return result;
 }
@@ -76,6 +79,7 @@ async function runTool(name, args) {
     const page = await inject(tab.id, readPage);
     target = { tabId: tab.id, url: tab.url };
     labels = new Map(page.elements.map((e) => [e.ref, e.label || e.tag]));
+    kinds = new Map(page.elements.map((e) => [e.ref, { kind: e.kind, href: e.href }]));
     record(`读取网页：${page.title}`);
     return page;
   }
@@ -92,7 +96,7 @@ async function runTool(name, args) {
   const actions = { click: 'click', type_text: 'type', scroll: 'scroll' };
   if (!actions[name]) throw new Error(`没有这个工具：${name}`);
   const tabId = name === 'scroll' ? (await activeTab()).id : await checkedTarget();
-  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null]);
+  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null, name === 'click' ? kinds.get(String(args.ref))?.href ?? '' : null]);
   record(`${describe(name, args)} → ${result.error || '完成'}`);
   await new Promise((r) => setTimeout(r, 800));
   return result;
@@ -106,7 +110,11 @@ async function waitForLoad(tabId) {
 }
 
 function describe(name, args) {
-  if (name === 'click') return `点击「${labels.get(String(args.ref)) ?? args.ref}」`;
+  if (name === 'click') {
+    const { kind = '元素', href } = kinds.get(String(args.ref)) ?? {};
+    const where = href ? `\n${kind === '链接' ? '链接目标' : '表单发往'}：${href}` : '';
+    return `点击${kind}「${labels.get(String(args.ref)) ?? args.ref}」${where}`;
+  }
   if (name === 'type_text') return `在「${labels.get(String(args.ref)) ?? args.ref}」输入：${args.text}`;
   if (name === 'open_url') return `打开网址：${args.url}`;
   return `滚动：${args.direction}`;

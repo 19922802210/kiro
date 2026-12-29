@@ -608,6 +608,12 @@ try {
   assert.equal(await panel.evaluate(async () => (await chrome.storage.local.get('approveMode')).approveMode), 'trust');
   assert.equal(await panel.evaluate(async () => (await chrome.storage.sync.get(null)).approveMode), undefined, '不存 sync');
   assert.match(await panel.textContent('#mode'), /信任/);
+  assert.match(await panel.textContent('#status'), /信任/, '切到信任：状态行有提示');
+  await panel.click('#mode');
+  await panel.click('#mode-menu [data-mode=normal]');
+  assert.doesNotMatch(await panel.textContent('#status'), /信任/, '切回常规：状态行不再写信任');
+  await panel.click('#mode');
+  await panel.click('#mode-menu [data-mode=trust]');
   await site.goto(`${base}/trust`);
   assert.equal(await site.evaluate(() => typeof chrome === 'undefined' || !chrome.storage), true, '网页读不到档位');
   let lastAsks = 0;

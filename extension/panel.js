@@ -189,7 +189,12 @@ function describe(s, name, args) {
 let mode = 'normal';
 const MODES = { normal: ['常规', '更改前会先询问。'], trust: ['信任', '只在有风险的操作时询问。'] };
 
+const TRUST_NOTICE = '当前是“信任”档：符合条件的操作会自动做。';
+
 function showMode() {
+  // 状态行跟着档位走：切到信任写提示，切回常规清掉这条提示（别的状态文字不动）
+  if (mode === 'trust') status(TRUST_NOTICE);
+  else if ($('status').textContent === TRUST_NOTICE) status('');
   $('mode').textContent = `${mode === 'trust' ? '🛡 ' : ''}${MODES[mode][0]}`;
   $('mode').dataset.mode = mode;
   $('composer').classList.toggle('trust', mode === 'trust');
@@ -733,7 +738,6 @@ settingsForm.onsubmit = async (event) => {
 const stored = await chrome.storage.local.get(['settings', 'tabs', 'activeTab', 'session', 'approveMode']);
 mode = stored.approveMode === 'trust' ? 'trust' : 'normal';
 showMode();
-if (mode === 'trust') status('当前是“信任”档：符合条件的操作会自动做。');
 
 global = stored.settings || {};
 if (Array.isArray(stored.tabs) && stored.tabs.length) {

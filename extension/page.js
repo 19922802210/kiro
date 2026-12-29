@@ -12,56 +12,57 @@ export function readPage() {
   const base = `a[href],button,summary,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=treeitem],[role=switch],[tabindex]:not([tabindex="-1"]),[onclick],${typing}`;
   const MAX = 300;
   const vh = window.innerHeight;
-  // label 里的文字，不含里面框的内容（textarea 和 select 的 textContent 就是它们的内容）
-  const labelText = (node) => {
-    if (!node) return '';
-    let out = '';
-    for (const c of node.childNodes) {
-      if (c.nodeType === 3) out += c.textContent;
-      else if (c.nodeType === 1 && !c.matches(typing + ',select')) out += labelText(c);
-    }
-    return out;
+  // ---------- 安全取字：给模型的所有标签文字都走这里 ----------
+  // 1) 起点自己或任何祖先隐藏（display:none、visibility:hidden、hidden、aria-hidden=true）：整段不要
+  // 2) 往下走时跳过：输入框、多行框、下拉和选项、可编辑区域、role=textbox/searchbox/combobox/listbox、隐藏的子元素
+  // 3) 结果再过卡号遮挡（xd.scrub）
+  const SKIP = 'input,textarea,select,option,optgroup,datalist,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox],[role=listbox],script,style,template,noscript';
+  const hiddenEl = (n) => {
+    if (n.hidden || n.getAttribute('aria-hidden') === 'true') return true;
+    const cs = getComputedStyle(n);
+    return cs.display === 'none' || cs.visibility === 'hidden';
   };
-  // 只取看得见的“说明文字”：跳过输入框、多行框、下拉（含选项）、可编辑区域、隐藏的元素
-  const SKIP = 'input,textarea,select,option,optgroup,datalist,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=listbox],script,style,template';
-  const safeText = (node) => {
-    if (!node) return '';
+  const hiddenUp = (n) => {
+    for (let a = n; a; a = a.parentElement || a.getRootNode()?.host || null) if (a.nodeType === 1 && hiddenEl(a)) return true;
+    return false;
+  };
+  const walk = (node) => {
     let out = '';
     for (const c of node.childNodes) {
       if (c.nodeType === 3) out += c.textContent;
-      else if (c.nodeType === 1) {
-        if (c.matches(SKIP) || c.hidden || c.getAttribute('aria-hidden') === 'true') continue;
-        const cs = getComputedStyle(c);
-        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-        out += ' ' + safeText(c);
+      else if (c.nodeType === 1 && !c.matches(SKIP) && !hiddenEl(c)) {
+        const inline = getComputedStyle(c).display.startsWith('inline');
+        out += inline ? walk(c) : ` ${walk(c)} `;
       }
     }
     return out;
   };
-  const visibleNode = (n) => n && !n.matches(SKIP) && !n.hidden && getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden';
+  // inner：起点本身是被标注的元素（按钮、链接），它本身看得见，只看下面；否则起点和祖先都要看得见、起点本身不能是框
+  const safeText = (node, inner = false) => {
+    if (!node || node.nodeType !== 1) return '';
+    if (!inner && (node.matches(SKIP) || hiddenUp(node))) return '';
+    return xd.scrub(walk(node).replace(/\s+/g, ' ').trim());
+  };
   const byIds = (el, attr) =>
     (el.getAttribute(attr) || '')
       .split(/\s+/)
       .filter(Boolean)
-      .map((i) => el.getRootNode().getElementById?.(i))
-      .filter(visibleNode)
-      .map(safeText)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+      .map((i) => safeText(el.getRootNode().getElementById?.(i)))
+      .filter(Boolean)
+      .join(' ');
   const isCombo = (el) => el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-haspopup');
-  // 没名字的下拉：用占位字、外层的 aria-labelledby、前面挨着的文字（最多往上找 4 层）。
+  // 没名字的下拉：用占位字、外层的 aria-labelledby、前面挨着的文字（最多往上找 5 层）。
   // 不用下拉当前显示的值（那是用户选的内容）。
   const comboLabel = (el) => {
     let n = el;
     for (let i = 0; i < 5 && n; i++, n = n.parentElement) {
-      const ph = n.querySelector?.('[class*="placeholder"]');
-      if (visibleNode(ph) && safeText(ph).trim()) return safeText(ph);
+      const ph = safeText(n.querySelector?.('[class*="placeholder"]'));
+      if (ph) return ph;
       const lb = byIds(n, 'aria-labelledby');
       if (lb) return lb;
-      for (let p = n.previousElementSibling, k = 0; p && k < 2; p = p.previousElementSibling, k++) {
-        if (p.matches('input,textarea,select,[contenteditable]') || p.querySelector('input,textarea,select,[contenteditable],[role=combobox]')) break;
-        const t = visibleNode(p) ? safeText(p).replace(/\s+/g, ' ').trim() : '';
+      for (let q = n.previousElementSibling, k = 0; q && k < 2; q = q.previousElementSibling, k++) {
+        if (q.matches('input,textarea,select,[contenteditable]') || q.querySelector('input,textarea,select,[contenteditable],[role=combobox]')) break;
+        const t = safeText(q);
         if (t && t.length <= 40) return t;
       }
     }
@@ -102,11 +103,11 @@ export function readPage() {
     fps.set(ref, xd.fingerprint(el));
     const label =
       el.getAttribute('aria-label') ||
-      labelText(el.labels?.[0]) ||
+      safeText(el.labels?.[0]) ||
       el.getAttribute('placeholder') ||
       byIds(el, 'aria-labelledby') ||
       (isCombo(el) ? comboLabel(el) : '') ||
-      (isTyping || el.tagName === 'SELECT' ? '' : el.innerText) ||
+      (isTyping || el.tagName === 'SELECT' ? '' : safeText(el, true)) ||
       (type === 'submit' || type === 'button' ? el.value : '') ||
       el.getAttribute('name') ||
       el.getAttribute('title') ||
@@ -331,7 +332,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const OPTION = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=treeitem],[class*="option"],[class*="item"],li';
     const linked = () => {
       const ids = `${el.getAttribute('aria-controls') || ''} ${el.getAttribute('aria-owns') || ''}`.split(/\s+/).filter(Boolean);
-      return ids.map((i) => el.getRootNode().getElementById?.(i) || document.getElementById(i)).filter(Boolean);
+      // 指向的元素本身看不见（如 antd 的 0 尺寸无障碍列表）时，用包着它的、看得见的那个弹层
+      return ids
+        .map((i) => el.getRootNode().getElementById?.(i) || document.getElementById(i))
+        .filter(Boolean)
+        .map((t) => (shown(t) ? t : [...xd.deepAll(POPUP)].filter((q) => q.contains(t) && shown(q) && !q.contains(el)).sort((a, b) => (a.contains(b) ? 1 : -1))[0] || t));
     };
     const popupsNow = () => [...linked(), ...xd.deepAll(POPUP)].filter((p) => shown(p) && !p.contains(el) && !el.contains(p));
     const before = new Set(popupsNow());
@@ -349,25 +354,50 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       return out;
     };
     const wasOpen = el.getAttribute('aria-expanded') === 'true';
-    // 弹层只认下拉自己的：先看 aria-controls/aria-owns 指向的（看得见、有选项才算）；
-    // 没有，才看点开之后新出现的弹层，而且新弹层（去掉互相包含的）只能有一个，多了分不清就不选。
+    // 弹层只认下拉自己的，分不清就不选：
+    // - 下拉有 aria-controls/aria-owns：只等它指向的那个（看得见、有选项），别的弹层一概不看；窗口内没等到就报错。
+    // - 没有：点开后等满整个窗口（WINDOW），再数新出现的弹层（去掉互相包含的）；正好 1 个才用，0 个或多个都报错。
+    //   选之前再等一小会儿复数一次，又冒出新弹层也报错。
+    // shortcut: 自家弹层晚于窗口才出现、而别人的弹层在窗口内出现时，仍可能认错；要更稳只能靠 aria-controls 或更长的窗口。
+    const WINDOW = 1200;
+    const ownIds = `${el.getAttribute('aria-controls') || ''} ${el.getAttribute('aria-owns') || ''}`.trim();
     let manyPopups = false;
+    const freshTops = () => {
+      const fresh = popupsNow().filter((q) => !before.has(q) && optionsIn([q]).length);
+      return fresh.filter((q) => !fresh.some((o) => o !== q && o.contains(q)));
+    };
     const pick = () => {
       manyPopups = false;
-      const own = optionsIn(linked().filter((p) => shown(p)));
-      if (own.length) return own;
-      const fresh = popupsNow().filter((p) => !before.has(p));
-      const tops = fresh.filter((p) => !fresh.some((q) => q !== p && q.contains(p)));
-      if (tops.length > 1) {
-        manyPopups = true;
-        return [];
-      }
-      return optionsIn(tops);
+      if (ownIds) return optionsIn(linked().filter((q) => shown(q)));
+      const tops = freshTops();
+      if (tops.length > 1) manyPopups = true;
+      return tops.length === 1 ? optionsIn(tops) : [];
     };
-    let opts = wasOpen ? pick() : [];
+    let opts = [];
+    if (wasOpen && ownIds) opts = pick();
+    else if (wasOpen) return { error: '这个下拉已经开着，又没有标明自己的弹层，分不清，没有选。可以先按 Escape 关上再试' };
     if (!opts.length) {
       fullClick(el);
-      for (let i = 0; i < 12 && !(opts = pick()).length && !manyPopups; i++) await sleep(100);
+      if (ownIds) {
+        for (let t = 0; t < WINDOW && !(opts = pick()).length; t += 100) await sleep(100);
+      } else {
+        await sleep(WINDOW);
+        // 不少下拉（如 antd）点开以后才加上 aria-controls：这时也只认它指向的弹层
+        const lateIds = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+        if (lateIds) {
+          manyPopups = false;
+          opts = optionsIn(linked().filter((q) => shown(q)));
+        } else opts = pick();
+        if (opts.length && !lateIds) {
+          const first = freshTops()[0];
+          await sleep(300);
+          const again = freshTops();
+          if (again.length !== 1 || again[0] !== first) {
+            manyPopups = true;
+            opts = [];
+          }
+        }
+      }
     }
     if (manyPopups) return { error: '点开以后同时出现了好几个弹层，分不清哪个是这个下拉的，没有选。请重新读网页' };
     if (!opts.length) return { error: '点开以后没有看到下拉选项，没有选。可以先 click 这个下拉，再 read_page 看看' };

@@ -290,7 +290,11 @@ function activate(id) {
   const s = active();
   const isApi = s.tab.type === 'api';
   for (const el of [$('composer'), $('clear'), $('toggle-log'), $('toggle-settings')]) el.hidden = !isApi;
-  for (const el of [$('login'), $('reload')]) el.hidden = isApi;
+  for (const el of [$('login'), $('reload'), $('desktop')]) el.hidden = isApi;
+  if (!isApi) {
+    $('desktop').setAttribute('aria-pressed', String(Boolean(s.tab.desktop)));
+    fitSite(s);
+  }
   settingsForm.hidden = true;
   if (isApi) {
     fillSettings(s.tab.settings);
@@ -458,6 +462,32 @@ function reloadSite(s) {
   frame.src = s.tab.url;
 }
 $('reload').onclick = () => reloadSite(active());
+
+// 电脑版：官网按 DESKTOP_WIDTH 宽排版，再整体缩小到侧边栏的宽度。
+// 小米 MiMo 在窄框里会弹“请切换至电脑端”（实测宽度 600 起就不弹）。
+const DESKTOP_WIDTH = 1024;
+function fitSite(s) {
+  const frame = s.pane.querySelector('iframe');
+  if (!s.tab.desktop) {
+    frame.removeAttribute('style');
+    return;
+  }
+  const k = Math.min(1, s.pane.clientWidth / DESKTOP_WIDTH) || 1;
+  frame.style.cssText = `flex:none;width:${DESKTOP_WIDTH}px;height:${s.pane.clientHeight / k}px;transform:scale(${k});transform-origin:0 0`;
+}
+const fitter = new ResizeObserver(() => {
+  for (const s of states.values()) if (s.tab.type === 'site' && !s.pane.hidden) fitSite(s);
+});
+fitter.observe($('panes'));
+$('desktop').onclick = () => {
+  const s = active();
+  s.tab.desktop = !s.tab.desktop;
+  $('desktop').setAttribute('aria-pressed', String(s.tab.desktop));
+  fitSite(s);
+  saveTabs();
+  // 网站一般只在打开时看宽度，所以换完重新加载
+  reloadSite(s);
+};
 
 // 登录：在普通标签页打开官网（密码只在普通标签页里输入）。
 // 用户关掉那个标签页，或者回到侧边栏点一下，官网框就自动刷新，带上刚登录的账号。

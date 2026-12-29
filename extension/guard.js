@@ -28,19 +28,52 @@ globalThis.__xd = (() => {
   }
   const isCard = (d) => d.length >= 13 && d.length <= 19 && luhn(d);
 
-  // 在一串“数字 + 单个分隔符”里找卡号。按分隔符分组，连续几组拼起来是 13-19 位且过 Luhn 就算。
+  // 发卡号段：Visa 4、万事达 51-55/22-27、美运通 34/37、大来 30/36/38、JCB 35、Discover/银联 6
+  const IIN = /^(4|5[1-5]|2[2-7]|3[0-8]|6)/;
+  // 用“松”分隔符（换行、制表符、多个空格、" - "）隔开时，只认卡片上常见的分组形状
+  const SHAPES = new Set(['4-4-4-4', '4-4-4-4-1', '4-4-4-4-2', '4-4-4-4-3', '4-6-5', '4-6-4', '4-4-4-1', '4-4-4-2', '4-4-4-3', '4-4-5', '4-4-4']);
+
+  // 在一串“数字 + 分隔符”里找卡号。按分隔符分组，连续几组拼起来是 13-19 位且过 Luhn 就算。
   // 这样“订单 2026 4242 4242 4242 4242”里的卡号也能找到。返回 [开始, 结束] 列表（在规整后的文字里）。
+  // 紧分隔符（单个空格、-、.）：任何分组都算。
+  // 松分隔符（表格格子、分行、多个空格、" - "）：还要分组形状像卡片、开头是发卡号段，
+  // 免得数字表格、订单号列表被大片遮掉。
+  // 而且这几组要单独成一段（整行正好 4 格、前后不是同样分隔的数字）。
+  // shortcut: 每行正好 4 个 4 位数的表格，约 4% 的行会被误遮（随机数实测 20/500）；6 列表格、一列数字实测 0 误遮。
   function findCards(text) {
     const spans = [];
-    for (const m of text.matchAll(/\d+(?:[ \-.]\d+)*/g)) {
+    const SEP = /^(?:[ .-]|[ \t]*[-.][ \t]*|\s{1,8})$/;
+    for (const m of text.matchAll(/\d+(?:(?:[ \t]*[-.][ \t]*|\s{1,8})\d+)*/g)) {
       const groups = [];
-      for (const g of m[0].matchAll(/\d+/g)) groups.push({ start: m.index + g.index, end: m.index + g.index + g[0].length, d: g[0] });
+      let last = 0;
+      for (const g of m[0].matchAll(/\d+/g)) {
+        const sep = m[0].slice(last, g.index);
+        last = g.index + g[0].length;
+        groups.push({ start: m.index + g.index, end: m.index + last, d: g[0], sep, loose: groups.length > 0 && !/^[ .-]$/.test(sep) && SEP.test(sep) });
+      }
       for (let i = 0; i < groups.length; i++) {
         let d = '';
+        const shape = [];
+        let loose = false;
+        const seps = new Set();
         for (let j = i; j < groups.length; j++) {
           d += groups[j].d;
+          shape.push(groups[j].d.length);
+          if (j > i) {
+            seps.add(groups[j].sep);
+            if (groups[j].loose) loose = true;
+          }
           if (d.length > 19) break;
-          if (isCard(d)) spans.push([groups[i].start, groups[j].end]);
+          if (!isCard(d)) continue;
+          if (!loose) {
+            spans.push([groups[i].start, groups[j].end]);
+            continue;
+          }
+          // 松分隔：中间只用一种分隔符，而且这几组前后没有用同一种分隔符接着别的数字
+          // （一整行 4 格、单独几行），不是长表格里随便截出来的一段
+          const [kind] = seps;
+          const alone = seps.size === 1 && groups[i].sep !== kind && groups[j + 1]?.sep !== kind;
+          if (alone && SHAPES.has(shape.join('-')) && IIN.test(d)) spans.push([groups[i].start, groups[j].end]);
         }
       }
     }

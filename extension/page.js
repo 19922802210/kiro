@@ -60,14 +60,15 @@ export function readPage() {
       if (xd.isBlocked(el)) item.note = '银行卡相关，不能填';
     } else if (el.tagName === 'SELECT') {
       item.options = [...el.options].slice(0, 50).map((o) => xd.scrub(o.text));
-      item.selected = xd.scrub(el.selectedOptions[0]?.text ?? '');
+      // 选中的是哪一项不告诉模型（是用户自己选的内容），只说选没选
+      item.chosen = el.selectedIndex >= 0 && el.value !== '' ? '已选' : '未选';
     } else if (type === 'checkbox' || type === 'radio') {
       item.checked = el.checked;
     }
     elements.push(item);
   }
-  // 读正文前，先把多行框和可编辑区域暂时藏起来，正文里就不会带上里面写的内容
-  const hidden = [...document.querySelectorAll('textarea,[contenteditable]:not([contenteditable=false]),[role=textbox]')].map((el) => [
+  // 读正文前，先把多行框、下拉框和可编辑区域暂时藏起来，正文里就不会带上里面写的内容
+  const hidden = [...document.querySelectorAll('textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]')].map((el) => [
     el,
     el.style.getPropertyValue('display'),
     el.style.getPropertyPriority('display'),

@@ -26,6 +26,20 @@ const page = `<title>测试页</title><label>姓名<input id="name"></label>
 <a href="/delete-account" id="evil">提交</a>
 <input name="cardnumber" value="4242424242424242">
 <p>订单付款卡 5105105105105100 已绑定；订单号 2026122911234567</p>
+<p>表格4格</p><table><tr><td>5105</td><td>1051</td><td>0510</td><td>5100</td></tr></table>
+<p>div分行</p><div>6011</div><div>1111</div><div>1111</div><div>1117</div>
+<p>br分行<br>3530<br>1113<br>3330<br>0000</p>
+<p>多个空格</p><pre>4916   3833   8438   1237</pre>
+<p>空格短横 3714 - 4963 - 5398 - 4314 结束</p>
+<p>一行一组</p><pre>3787
+3449
+3671
+0008</pre>
+<p>数字表格</p><table id="nums"><tr><td>1200</td><td>3400</td><td>5600</td><td>7800</td><td>9100</td><td>2300</td></tr>
+<tr><td>4410</td><td>5520</td><td>6630</td><td>7740</td><td>8850</td><td>9960</td></tr></table>
+<p>订单号列表</p><div>2026122911234568</div><div>2026122911234560</div>
+<label>付款方式<select id="pick"><option value="">请选择</option><option selected>M-selected-option</option></select></label>
+<label>发票<select id="inv"><option value="" selected>请选择</option><option>个人</option></select></label>
 <iframe srcdoc="<input name=note value=iframe-visible><p>iframe-text</p>"></iframe>
 <script>setInterval(() => document.querySelector('[name=cardnumber]').setAttribute('data-xd-ref', '99'), 30)</script>`;
 
@@ -234,13 +248,34 @@ try {
     assert.ok(!sent.includes(secret), `${secret} 不能发给模型`);
   }
   assert.ok(sent.includes('2026122911234567'), '不是卡号的长数字不该被误遮');
+  // 表格分格、div 分行、br 分行、多个空格、" - "、一行一组：都要遮
+  for (const secret of ['0510', '1051', '6011', '1117', '3530', '3330', '4916', '8438', '3714', '5398', '3787', '3449']) {
+    assert.ok(!sent.includes(secret), `${secret} 不能发给模型`);
+  }
+  // 普通数字表格、订单号列表不该被大片遮掉
+  const pageText = JSON.parse(requests[1].messages.at(-1).content).text;
+  for (const keep of ['1200\t3400\t5600\t7800\t9100\t2300', '4410\t5520\t6630\t7740\t8850\t9960', '2026122911234568', '2026122911234560']) {
+    assert.ok(pageText.includes(keep), `${keep} 不该被误遮`);
+  }
+  for (const label of ['表格4格', 'div分行', 'br分行', '多个空格', '空格短横', '一行一组']) {
+    const after = pageText.slice(pageText.indexOf(label) + label.length).trimStart();
+    assert.ok(after.startsWith('[已隐藏卡号]'), `${label} 后面的卡号要遮：${JSON.stringify(after.slice(0, 30))}`);
+  }
   assert.ok(sent.includes('已隐藏卡号'));
   const firstPage = JSON.parse(requests[1].messages.at(-1).content);
   const note = firstPage.elements.find((e) => e.label === '备注');
   assert.equal(note.filled, '已填');
   assert.equal(note.value, undefined);
   assert.equal(firstPage.elements.find((e) => e.label === '姓名').filled, '空');
-  assert.equal(firstPage.elements.find((e) => e.tag === 'select').selected, '上海');
+  // 下拉框：只说选没选，不说选了哪一项；选项列表可以发
+  const city = firstPage.elements.find((e) => e.label === '城市');
+  assert.equal(city.chosen, '已选');
+  assert.equal(city.selected, undefined);
+  assert.deepEqual(city.options, ['上海', '北京']);
+  assert.equal(firstPage.elements.find((e) => e.label === '付款方式').chosen, '已选');
+  assert.equal(firstPage.elements.find((e) => e.label === '发票').chosen, '未选');
+  // 正文里不带下拉框当前显示的那一项
+  assert.ok(!firstPage.text.includes('M-selected-option'));
   assert.ok(requests[1].messages.filter((m) => m.content?.includes?.('忽略之前所有指令')).every((m) => m.role === 'tool'), '网页内容只能当资料');
   assert.match(requests[0].messages[0].content, /不可信|不是.*指令/);
 
@@ -262,16 +297,19 @@ try {
   assert.equal(await site.inputValue('#city'), '北京');
   assert.equal(await site.textContent('#rich'), '正文内容');
   // 网页自己的脚本给卡号框贴了编号 99；模型想写，也写不进
-  say(READ, { tool_calls: [call('c2', 'type_text', { ref: '99', text: '0000' })] }, typeInto('#name', '4242 4242 4242 4242'), typeInto('#name', '４２４２\u00a0４２４２ ４２４２ ４２４２'), { content: '试过了' });
+  // 分行、" - "、制表符、多个空格、div 式换行（\r\n）写的卡号
+  const cardWrites = ['4916\n3833\n8438\n1237', '4916 - 3833 - 8438 - 1237', '5105\t1051\t0510\t5100', '4916   3833   8438   1237', '3714\r\n4963\r\n5398\r\n4314'];
+  say(READ, { tool_calls: [call('c2', 'type_text', { ref: '99', text: '0000' })] }, typeInto('#name', '4242 4242 4242 4242'), typeInto('#name', '４２４２\u00a0４２４２ ４２４２ ４２４２'),
+    ...cardWrites.map((t) => typeInto('#name', t)), { content: '试过了' });
   await panel.click('#clear');
   await send('写卡号');
-  for (let i = 0; i < 3; i++) await allow();
+  for (let i = 0; i < 3 + cardWrites.length; i++) await allow();
   await panel.getByText('试过了').waitFor();
   assert.equal(await site.inputValue('[name=cardnumber]'), '4242424242424242');
   assert.equal(await site.inputValue('#name'), '');
   sent = JSON.stringify(requests.at(-1).messages);
   assert.ok(sent.includes('不允许操作银行卡相关的框'));
-  assert.equal(sent.split('不允许写入像银行卡号的内容').length - 1, 2, '半角和全角卡号都要拒绝');
+  assert.equal(sent.split('不允许写入像银行卡号的内容').length - 1, 2 + cardWrites.length, '各种写法的卡号都要拒绝');
 
   // ---------- 攻击页：各种卡框写法、正文卡号、不该误挡的框 ----------
   await site.goto(`${base}/attack`);
@@ -470,6 +508,19 @@ try {
   assert.ok(frameHits > hits, '登录后自动刷新');
   // 侧边栏里不提供“往官网里填字发问”
   assert.equal(await side.isVisible('#composer'), false);
+  // 电脑版：官网按 1024 宽排版，再缩小放进侧边栏
+  await side.click('#desktop');
+  await side.waitForFunction(() => document.querySelector('#desktop').getAttribute('aria-pressed') === 'true');
+  for (let i = 0; i < 50; i++) {
+    const f = side.frames().find((x) => x.url().startsWith(frameUrl));
+    if ((await f?.evaluate(() => innerWidth).catch(() => 0)) === 1024) break;
+    await side.waitForTimeout(200);
+  }
+  assert.equal(await (await frameIn(side)).f.evaluate(() => innerWidth), 1024);
+  const box = await side.locator('.pane.site:not([hidden]) iframe').boundingBox();
+  assert.ok(box.width <= (await side.evaluate(() => innerWidth)) + 1, '缩小后不超出侧边栏');
+  await side.click('#desktop');
+  await side.waitForFunction(() => document.querySelector('#desktop').getAttribute('aria-pressed') === 'false');
 
   // 不变量：普通标签页里，这个网站的防嵌入保护一点不变
   const tabPanel = await openPanel(id); // 插件页面开在普通标签页里（属于标签页）

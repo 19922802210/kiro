@@ -60,11 +60,22 @@ const auto = (reason) => ({ auto: true, reason });
  */
 export function judge(info, { name, args = {}, trusted, userMessage = '' }) {
   if (!info) return ask('找不到这个元素');
+  // 新工具（悬停、选下拉、其余按键）默认都问；只有「本站搜索框里按回车」算本站搜索
+  if (!['click', 'type_text', 'press_key'].includes(name)) return ask('这类操作默认要问');
   if (!trusted.has(info.origin)) return ask('这个网站还没有被信任');
+  // 在框架里：顶层网页和框架的源都受信任才算
+  if (info.topOrigin !== undefined && !trusted.has(info.topOrigin)) return ask('顶层网页还没有被信任');
   if (info.sensitive) return ask('像密码、卡号、证件号、验证码的框');
   if (info.inDialog) return ask('在弹窗里');
   const t = info.texts;
   if (hasDanger(t)) return ask('文字里有付款/删除/发送/提交/登录等词');
+
+  if (name === 'press_key') {
+    const f = info.form;
+    if (String(args.key) !== 'Enter' || !info.searchField || !f) return ask('只有在本站搜索框里按回车才自动');
+    if (f.method === 'get' && originOf(f.action) === info.origin && !f.hasPassword && f.fields === 1) return auto('本站搜索框按回车（同源 GET）');
+    return ask('表单不是同源 GET 搜索');
+  }
 
   if (name === 'type_text') {
     const text = String(args.text ?? '');

@@ -126,7 +126,7 @@ globalThis.__xd = (() => {
       el.getAttribute('data-testid'), el.getAttribute('data-name'), el.getAttribute('formcontrolname'), el.getAttribute('aria-placeholder'),
     ];
     for (const l of el.labels || []) parts.push(l.textContent);
-    for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/)) if (id) parts.push(document.getElementById(id)?.textContent);
+    for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/)) if (id) parts.push(el.getRootNode().getElementById?.(id)?.textContent);
     const prev = el.previousElementSibling;
     if (prev && !prev.matches('input,textarea,select')) parts.push(prev.textContent?.slice(0, 40));
     // 父元素里只有这一个框时，父元素的文字多半就是它的说明
@@ -166,7 +166,7 @@ globalThis.__xd = (() => {
       if (run.length >= 3) run.forEach((el) => set.add(el));
       run = [];
     };
-    for (const el of document.querySelectorAll('input')) {
+    for (const el of deepAll('input')) {
       const type = (el.getAttribute('type') || 'text').toLowerCase();
       if (!['text', 'tel', 'number', 'password', 'search'].includes(type)) continue;
       if (el.maxLength === 4) run.push(el);
@@ -180,5 +180,53 @@ globalThis.__xd = (() => {
     return isCardField(el) || splitCardFields().has(el);
   }
 
-  return { normalize, scrub, hasCard, isBlocked };
+
+  // ---------- 穿过开放的 shadow DOM 找元素 ----------
+  // shortcut: 只穿“开放”的 shadow root；封闭的读不到。最多处理 500 个 root。
+  function roots() {
+    const out = [document];
+    for (let i = 0; i < out.length && out.length < 500; i++) {
+      for (const n of out[i].querySelectorAll('*')) if (n.shadowRoot) out.push(n.shadowRoot);
+    }
+    return out;
+  }
+  const deepAll = (sel) => roots().flatMap((r) => [...r.querySelectorAll(sel)]);
+  // 向上找最近的匹配元素，遇到 shadow 边界就跳到宿主
+  function closest(el, sel) {
+    for (let n = el; n; n = n.parentElement || n.getRootNode()?.host || null) if (n.matches?.(sel)) return n;
+    return null;
+  }
+
+  // ---------- 网址只给模型“来源 + 路径 + 无害参数” ----------
+  // 令牌类参数（名字像 token/key/code/session…，或值像一长串随机字符）和 # 后面的内容一律不发。
+  const SECRET_KEY = /(token|secret|passw(or)?d|pwd|jwt|csrf|xsrf|bearer|credential|apikey|sessionid|session|signature|sig|otp|ticket|nonce|auth|authorization|code|key|state|sid)$/;
+  const tokenish = (v) => v.length >= 20 && /^[A-Za-z0-9_\-.~+/=%]+$/.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v);
+  function safeUrl(raw) {
+    let u;
+    try {
+      u = new URL(raw, location.href);
+    } catch {
+      return '[网址看不懂]';
+    }
+    if (!/^https?:$/.test(u.protocol)) return `${u.protocol}…`;
+    const path = u.pathname.split('/').map((s) => (tokenish(decodeURIComponent(s.replace(/%(?![0-9a-f]{2})/gi, ''))) ? '…' : s)).join('/');
+    const q = u.search
+      .slice(1)
+      .split('&')
+      .filter(Boolean)
+      .map((p) => {
+        const i = p.indexOf('=');
+        const k = i < 0 ? p : p.slice(0, i);
+        let v = i < 0 ? '' : p.slice(i + 1);
+        try { v = decodeURIComponent(v); } catch { /* 保持原样 */ }
+        return SECRET_KEY.test(k.toLowerCase().replace(/[_\-.]/g, '')) || tokenish(v) ? `${k}=[已隐藏]` : p;
+      })
+      .join('&');
+    return `${u.origin}${path}${q ? `?${q}` : ''}${u.hash ? '#…' : ''}`;
+  }
+  // 正文里出现的网址同样处理
+  const scrubUrls = (text) => text.replace(/https?:\/\/[^\s"'<>)\]]+/g, (m) => safeUrl(m));
+  return { normalize, scrub, hasCard, isBlocked, roots, deepAll, closest, safeUrl, scrubUrls };
 })();
+
+

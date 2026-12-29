@@ -86,4 +86,26 @@ assert.equal(normalizeText('Ｐ a\u200by'), 'pay');
 assert.equal(hasDanger(texts({ visible: 'Next page' })), false);
 assert.equal(originOf('http://u:p@a.test:1/x'), O);
 assert.equal(originOf('javascript:1'), '');
+// ---- 新工具：默认都问；只有「本站搜索框里按回车」自动 ----
+const press = (info, key = 'Enter') => judge(info, { name: 'press_key', args: { key }, trusted });
+const searchBox = (o = {}) => el({ tag: 'input', type: 'search', typing: true, searchField: true, form: searchForm, ...o });
+auto(press(searchBox()), '本站搜索框按回车');
+asks(press(searchBox(), 'Escape'), '搜索框按 Escape');
+asks(press(searchBox(), 'Tab'), '搜索框按 Tab');
+asks(press(searchBox({ searchField: false })), '普通框按回车');
+asks(press(searchBox({ form: { ...searchForm, method: 'post' } })), 'POST 表单按回车');
+asks(press(searchBox({ form: { ...searchForm, action: 'http://b.test:1/s' } })), '别的源的表单按回车');
+asks(press(searchBox({ form: { ...searchForm, hasPassword: true } })), '带密码的表单按回车');
+asks(press(searchBox({ form: { ...searchForm, fields: 2 } })), '多字段表单按回车');
+asks(press(searchBox({ sensitive: true })), '敏感框按回车');
+asks(press(searchBox({ origin: 'http://b.test:1' })), '没信任的源按回车');
+for (const name of ['hover', 'select_option', 'wait', 'scroll', 'open_url', 'whatever']) {
+  asks(judge(link(`${O}/p2`), { name, args: {}, trusted }), `${name} 默认要问`);
+}
+// ---- 跨框架：顶层源和框架源都受信任才自动 ----
+const framed = (o) => ({ ...link(`${O}/p2`), ...o });
+auto(click(framed({ topOrigin: O })), '顶层和框架都受信任');
+asks(click(framed({ topOrigin: 'http://evil.test:1' })), '框架受信任、顶层没有');
+asks(click(framed({ origin: 'http://evil.test:1', topOrigin: O, href: 'http://evil.test:1/p2' })), '顶层受信任、框架没有');
+asks(click(framed({ origin: 'null', topOrigin: O })), '不透明源的框架');
 console.log('PASS trust');

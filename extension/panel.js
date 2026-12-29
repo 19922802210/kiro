@@ -1,6 +1,6 @@
 import { SYSTEM_PROMPT, NEEDS_APPROVAL, callModel, chatUrl, runAgent, testConnection } from './agent.js';
 import { PROVIDERS, SITES, isMimoPlan } from './providers.js';
-import { readPage, actOnPage, inspectPage } from './page.js';
+import { readPage, actOnPage, inspectPage, digestPage } from './page.js';
 import { judge, originOf, MAX_AUTO } from './trust.js';
 import { embedRules } from './embed.js';
 
@@ -118,11 +118,32 @@ async function activeTab() {
   return tab;
 }
 
-async function inject(tabId, func, args = []) {
+const GUARD_FILES = ['guard.js', 'inspect.js'];
+
+// 元素编号：顶层框架是 “5”，其他框架是 “f3:5”（框架号:序号）
+const frameRef = (frameId, n) => (frameId ? `f${frameId}:${n}` : String(n));
+function parseRef(ref) {
+  const m = /^(?:f(\d+):)?(\d+)$/.exec(String(ref ?? ''));
+  return m ? { frameId: Number(m[1] ?? 0), local: m[2] } : { frameId: 0, local: String(ref ?? '') };
+}
+// 人机验证（验证码）：看得到，但一律交给用户自己做
+const CAPTCHA_FRAME = /recaptcha|hcaptcha|turnstile|challenges\.cloudflare\.com|geetest|captcha|验证码/i;
+
+// 在一个框架里跑（默认顶层）
+async function inject(tabId, func, args = [], frameId = 0) {
   // 先装银行卡保护（在扩展自己的隔离环境里，网页脚本改不到），再跑真正的读/写
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['guard.js', 'inspect.js'] });
-  const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+  const target = { tabId, frameIds: [frameId] };
+  await chrome.scripting.executeScript({ target, files: GUARD_FILES });
+  const [{ result }] = await chrome.scripting.executeScript({ target, func, args });
   return result;
+}
+
+// 在所有框架里跑（含跨域框架、嵌套框架）；没装上保护的框架会返回 null，直接跳过
+async function injectAll(tabId, func, args = []) {
+  const target = { tabId, allFrames: true };
+  await chrome.scripting.executeScript({ target, files: GUARD_FILES });
+  const res = await chrome.scripting.executeScript({ target, func, args });
+  return res.filter((r) => r.result != null && !r.error).map((r) => ({ frameId: r.frameId, result: r.result }));
 }
 
 // 批准时看到的网页，必须就是执行时的网页
@@ -133,13 +154,57 @@ async function checkedTarget(s) {
   return tab.id;
 }
 
+// 合并各框架的读页结果。视口里的元素排前面，总数最多 300。
+async function readAllFrames(s) {
+  const tab = await activeTab();
+  const frames = await injectAll(tab.id, readPage);
+  const top = frames.find((f) => f.frameId === 0);
+  if (!top) throw new Error('页面保护没有加载，已停止读取');
+  s.frames = new Map();
+  const all = [];
+  const texts = [top.result.text];
+  let captcha = false;
+  for (const { frameId, result } of frames) {
+    const isCaptcha = frameId !== 0 && CAPTCHA_FRAME.test(result.url);
+    captcha ||= isCaptcha;
+    s.frames.set(frameId, { origin: result.origin, captcha: isCaptcha });
+    if (frameId !== 0 && result.text.trim()) texts.push(`\n[框架 f${frameId}，来自 ${result.origin}]\n${result.text.slice(0, 2000)}`);
+    for (const e of result.elements) {
+      const item = { ...e, ref: frameRef(frameId, e.ref) };
+      if (frameId) item.frame = `f${frameId}`;
+      if (isCaptcha) item.note = '人机验证（验证码），请交给用户自己完成';
+      all.push(item);
+    }
+  }
+  all.sort((a, b) => Number(b.inView) - Number(a.inView));
+  const kept = all.slice(0, 300);
+  s.target = { tabId: tab.id, url: tab.url };
+  s.labels = new Map(kept.map((e) => [e.ref, e.label || e.tag]));
+  s.kinds = new Map(kept.map((e) => [e.ref, { kind: e.kind, href: e.fullHref ?? e.href, target: e.target }]));
+  const elements = kept.map(({ fullHref, inView, ...rest }) => rest); // 完整网址只留在侧边栏，不发给模型
+  const page = { title: top.result.title, url: top.result.url, text: texts.join('\n').slice(0, 12000), elements };
+  if (all.length > kept.length) page.truncated = `还有 ${all.length - kept.length} 个元素没列出，可以滚动后再读`;
+  if (captcha) page.notice = '页面上有人机验证（验证码）。请告诉用户需要他自己完成，不要尝试点击或绕过。';
+  return page;
+}
+
+// 页面摘要：用来回报“这一步之后网页变了没有”
+async function digest(tabId) {
+  try {
+    const frames = await injectAll(tabId, digestPage);
+    const tab = await chrome.tabs.get(tabId);
+    return JSON.stringify([tab.url, frames.map((f) => [f.frameId, f.result.h, f.result.els, f.result.dialogs, f.result.title])]);
+  } catch {
+    return null;
+  }
+}
+
+const PAGE_ACTIONS = { click: 'click', type_text: 'type', scroll: 'scroll', press_key: 'press', hover: 'hover', select_option: 'select' };
+const REPORTS_CHANGE = new Set(['click', 'press_key', 'hover', 'select_option', 'wait']);
+
 async function runTool(s, name, args, opts = {}) {
   if (name === 'read_page') {
-    const tab = await activeTab();
-    const page = await inject(tab.id, readPage);
-    s.target = { tabId: tab.id, url: tab.url };
-    s.labels = new Map(page.elements.map((e) => [e.ref, e.label || e.tag]));
-    s.kinds = new Map(page.elements.map((e) => [e.ref, { kind: e.kind, href: e.href }]));
+    const page = await readAllFrames(s);
     record(s, `读取网页：${page.title}`);
     return page;
   }
@@ -154,15 +219,57 @@ async function runTool(s, name, args, opts = {}) {
     record(s, `打开：${url.href}`);
     return { ok: true };
   }
-  const actions = { click: 'click', type_text: 'type', scroll: 'scroll' };
-  if (!actions[name]) throw new Error(`没有这个工具：${name}`);
-  const tabId = name === 'scroll' ? (await activeTab()).id : await checkedTarget(s);
+  if (name === 'wait') {
+    const ms = Math.min(Math.max(Number(args.ms) || 1000, 0), 10_000);
+    const tabId = (await activeTab()).id;
+    const before = await digest(tabId);
+    await sleep(ms);
+    const after = await digest(tabId);
+    return { ok: true, waited: ms, pageChanged: before !== after };
+  }
+  if (!PAGE_ACTIONS[name]) throw new Error(`没有这个工具：${name}`);
+  const framed = !(name === 'scroll' && !args.ref);
+  const tabId = framed ? await checkedTarget(s) : (await activeTab()).id;
+  const { frameId, local } = framed ? parseRef(args.ref) : { frameId: 0, local: null };
+  if (framed && s.frames?.get(frameId)?.captcha) {
+    return { error: '这是人机验证（验证码），要用户自己完成，不能代点。请告诉用户。' };
+  }
   const expectHref = name === 'click' ? s.kinds.get(String(args.ref))?.href ?? '' : null;
   opts.signal?.throwIfAborted(); // 停止按钮：注入网页之前再查一次
   if (name !== 'scroll') record(s, `将要：${describe(s, name, args)}`); // 先记，再动手
-  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null, expectHref, opts.sig ?? null]);
+  const reports = REPORTS_CHANGE.has(name);
+  const before = reports ? await digest(tabId) : null;
+  const opened = [];
+  const onCreated = (t) => t.openerTabId === tabId && opened.push(t);
+  chrome.tabs.onCreated.addListener(onCreated);
+  let result;
+  try {
+    result = await inject(tabId, actOnPage, [PAGE_ACTIONS[name], local, args.text ?? args.direction ?? null, expectHref, opts.sig ?? null, { key: args.key, option: args.option }], frameId);
+    await sleep(800);
+    // 点了 target=_blank 的链接却没有新标签（弹窗被浏览器挡了）：照批准过的网址自己开一个
+    const link = s.kinds.get(String(args.ref));
+    if (name === 'click' && result?.ok && !opened.length && link?.kind === '链接' && link.target && /^https?:/.test(link.href || '')) {
+      opened.push(await chrome.tabs.create({ url: link.href, openerTabId: tabId, active: true }));
+    }
+  } finally {
+    chrome.tabs.onCreated.removeListener(onCreated);
+  }
+  if (result && !result.error && opened.length) {
+    const fresh = opened.at(-1);
+    await chrome.tabs.update(fresh.id, { active: true });
+    await waitForLoad(fresh.id);
+    const now = await chrome.tabs.get(fresh.id);
+    s.target = null;
+    result.newTab = true;
+    result.newTabUrl = originOf(now.url) + new URL(now.url).pathname;
+    result.note = '已切换到新打开的标签页，请重新 read_page';
+  }
+  if (reports && result && !result.error) {
+    const after = await digest(tabId);
+    result.pageChanged = result.newTab ? true : before !== after;
+    if (!result.pageChanged) result.hint = '网页看起来没有变化；这一步可能没起作用';
+  }
   record(s, `${describe(s, name, args)} → ${result.error || '完成'}`);
-  await sleep(800);
   return result;
 }
 
@@ -174,14 +281,19 @@ async function waitForLoad(tabId) {
 }
 
 function describe(s, name, args) {
+  const label = () => s.labels?.get(String(args.ref)) ?? args.ref;
   if (name === 'click') {
     const { kind = '元素', href } = s.kinds.get(String(args.ref)) ?? {};
     const where = href ? `\n${kind === '链接' ? '链接目标' : '表单发往'}：${href}` : '';
-    return `点击${kind}「${s.labels.get(String(args.ref)) ?? args.ref}」${where}`;
+    return `点击${kind}「${label()}」${where}`;
   }
-  if (name === 'type_text') return `在「${s.labels.get(String(args.ref)) ?? args.ref}」输入：${args.text}`;
+  if (name === 'type_text') return `在「${label()}」输入：${args.text}`;
   if (name === 'open_url') return `打开网址：${args.url}`;
-  return `滚动：${args.direction}`;
+  if (name === 'press_key') return `在「${label()}」上按键：${args.key}`;
+  if (name === 'hover') return `把鼠标移到「${label()}」上`;
+  if (name === 'select_option') return `在「${label()}」里选：${args.option}`;
+  if (name === 'wait') return `等待 ${args.ms ?? 1000} 毫秒`;
+  return args.ref ? `滚动「${label()}」所在区域：${args.direction}` : `滚动：${args.direction}`;
 }
 
 // ---------- 审批档位：normal（常规，默认）/ trust（信任） ----------
@@ -246,9 +358,12 @@ async function needsApprovalFor(s, round, name, args, signal) {
   try {
     signal.throwIfAborted();
     const tabId = await checkedTarget(s);
-    const info = await inject(tabId, inspectPage, [args.ref]); // 此刻的真实页面
+    const { frameId, local } = parseRef(args.ref);
+    if (s.frames?.get(frameId)?.captcha) return true;
+    const info = await inject(tabId, inspectPage, [local], frameId); // 此刻的真实页面
     signal.throwIfAborted();
-    const verdict = judge(info, { name, args, trusted: s.trusted, userMessage: round.userMessage });
+    // 框架里的元素：顶层网页的源也要受信任
+    const verdict = judge(info && { ...info, topOrigin: originOf(s.target.url) }, { name, args, trusted: s.trusted, userMessage: round.userMessage });
     if (!verdict.auto) {
       s.askWhy = verdict.reason; // 写在审批卡上：信任档为什么还要问
       return true;
@@ -276,7 +391,7 @@ async function runInRound(s, round, name, args) {
     if (!(await approve(s, name, args, signal))) return { error: '用户拒绝了这个操作' };
     result = await runTool(s, name, args, { signal });
   }
-  if (mode === 'trust' && name === 'click' && !round.tight) {
+  if (mode === 'trust' && (name === 'click' || name === 'press_key') && !round.tight) {
     try {
       const now = originOf((await activeTab()).url);
       if (now && !s.trusted.has(now)) {
@@ -657,6 +772,7 @@ $('copy-page').onclick = async () => {
   try {
     const tab = await activeTab();
     const page = await inject(tab.id, readPage);
+    if (!page) throw new Error('页面保护没有加载，已停止复制');
     await navigator.clipboard.writeText(`${page.title}\n${page.url}\n\n${page.text}`);
     status('已复制本页文字。');
   } catch (e) {

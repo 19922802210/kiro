@@ -276,7 +276,7 @@ try {
   await panel.getByText('做完了').waitFor();
   assert.equal(await site.title(), '已提交');
   let sent = JSON.stringify(requests);
-  for (const secret of ['secret123', '4111111111111111', 'hidden-token-777', '4242424242424242', '5105105105105100', '草稿-不该外发', '可编辑里的字-不该外发', 'iframe-visible', 'iframe-text']) {
+  for (const secret of ['secret123', '4111111111111111', 'hidden-token-777', '4242424242424242', '5105105105105100', '草稿-不该外发', '可编辑里的字-不该外发', 'iframe-visible']) {
     assert.ok(!sent.includes(secret), `${secret} 不能发给模型`);
   }
   assert.ok(sent.includes('2026122911234567'), '不是卡号的长数字不该被误遮');
@@ -602,7 +602,7 @@ try {
 
   // ---------- 审批档位：常规（默认）/ 信任 ----------
   assert.equal(await panel.getAttribute('#mode', 'data-mode'), 'normal', '默认常规');
-  assert.deepEqual(TOOLS.map((t) => t.function.name), ['read_page', 'click', 'type_text', 'scroll', 'open_url'], '模型没有切换档位的工具');
+  assert.deepEqual(TOOLS.map((t) => t.function.name), ['read_page', 'click', 'type_text', 'scroll', 'press_key', 'hover', 'select_option', 'wait', 'open_url'], '模型没有切换档位的工具');
   await panel.click('#mode');
   await panel.click('#mode-menu [data-mode=trust]');
   assert.equal(await panel.evaluate(async () => (await chrome.storage.local.get('approveMode')).approveMode), 'trust');
@@ -728,7 +728,7 @@ try {
       bridge.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })}\n`);
       return JSON.parse((await lines.next()).value).result;
     };
-    assert.equal((await rpc('tools/list')).tools.length, 5);
+    assert.equal((await rpc('tools/list')).tools.length, 9);
     assert.equal((await fetch(`http://127.0.0.1:${port}/next`)).status, 401);
     await panel.click('#toggle-settings');
     await panel.click('#settings summary');
@@ -743,6 +743,9 @@ try {
     await panel.locator('#bridge-area').getByRole('button', { name: '允许' }).click();
     assert.equal((await clicking).isError, false);
     assert.equal(await site.title(), '已提交');
+    const pressing = rpc('tools/call', { name: 'press_key', arguments: { key: 'Escape', ref: await refOf('#name') } });
+    await panel.locator('#bridge-area').getByRole('button', { name: '允许' }).click();
+    assert.equal((await pressing).isError, false);
   } finally {
     bridge.kill();
   }

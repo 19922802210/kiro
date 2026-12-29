@@ -6,7 +6,8 @@ globalThis.__xdInspect = (el) => {
   const type = attr('type').toLowerCase();
   const tag = el.tagName.toLowerCase();
   const typing = (tag === 'input' && !['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color'].includes(type)) || tag === 'textarea' || el.isContentEditable;
-  const link = el.closest('a[href]');
+  const xd = globalThis.__xd;
+  const link = xd ? xd.closest(el, 'a[href]') : el.closest('a[href]');
   const form = el.form || null;
   const pseudo = (p) => {
     try {
@@ -16,7 +17,7 @@ globalThis.__xdInspect = (el) => {
       return '';
     }
   };
-  const byId = (ids) => ids.split(/\s+/).map((i) => document.getElementById(i)?.textContent || '').join(' ');
+  const byId = (ids) => ids.split(/\s+/).map((i) => el.getRootNode().getElementById?.(i)?.textContent || '').join(' ');
   const labels = el.labels ? [...el.labels].map((l) => l.textContent).join(' ') : '';
   const texts = {
     visible: (typing ? '' : el.innerText || el.textContent || '').slice(0, 5000),
@@ -70,7 +71,7 @@ globalThis.__xdInspect = (el) => {
     form: formInfo,
     submitLike: !!submitLike,
     expanded: el.hasAttribute('aria-expanded') || tag === 'summary',
-    inDialog: !!el.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]'),
+    inDialog: !!(xd ? xd.closest(el, 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]') : el.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]')),
     sensitive,
     searchField,
     plainField,

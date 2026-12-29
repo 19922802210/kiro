@@ -6,9 +6,26 @@
   <link rel="stylesheet" href="panel.css">
 </head>
 <body>
+  <nav id="tabbar">
+    <div id="tabs" role="tablist"></div>
+    <button id="add-tab" type="button" title="新建对话框" aria-label="新建对话框">+</button>
+  </nav>
+  <div id="add-menu" hidden>
+    <button type="button" data-add="api">接口助手（用你的 API 密钥）</button>
+    <div id="site-presets"></div>
+    <form id="custom-site">
+      <input name="url" type="url" placeholder="自填官网网址，必须 https://" aria-label="自填官网网址">
+      <button>打开</button>
+    </form>
+    <small>官网框用的是你在浏览器里已经登录的账号。</small>
+  </div>
+
   <header>
-    <strong>小丁网页助手</strong>
+    <span id="status" role="status"></span>
     <span>
+      <button id="login" type="button" title="在普通标签页打开官网登录，登录完回到这里会自动刷新" hidden>登录</button>
+      <button id="reload" type="button" title="刷新这个官网框" hidden>刷新</button>
+      <button id="copy-page" type="button" title="把当前网页的文字复制到剪贴板（卡号会遮掉）">复制本页</button>
       <button id="clear" type="button">新对话</button>
       <button id="toggle-log" type="button">记录</button>
       <button id="toggle-settings" type="button">设置</button>
@@ -20,16 +37,20 @@
     <small id="provider-hint"></small>
     <label>接口地址<input name="baseUrl" placeholder="https://api.deepseek.com"></label>
     <label>密钥 (API Key)<input name="apiKey" type="password" autocomplete="off"></label>
+    <small id="plan-warning" class="warn" hidden>注意：小米 MiMo 订阅（Token Plan）的条款只允许编程工具使用，用在这里可能被停用。按量付费的密钥没有这个问题。</small>
     <label>模型名<input name="model" placeholder="选好服务商会自动填"></label>
     <div><button id="test" type="button">测试连接</button> <span id="test-result" role="status"></span></div>
-    <small>网页内容会发给这个接口。密钥只存在本机浏览器里。</small>
-    <label>连接密钥（让你的 AI 软件控制浏览器时才填）<input name="bridgeToken" type="password" autocomplete="off"></label>
-    <label>连接端口<input name="bridgePort" type="number" placeholder="8765"></label>
+    <small>每个接口框有自己的设置。网页内容会发给这个接口。密钥只存在本机浏览器里。</small>
+    <details>
+      <summary>高级：让你的 AI 软件控制浏览器</summary>
+      <label>连接密钥<input name="bridgeToken" type="password" autocomplete="off"></label>
+      <label>连接端口<input name="bridgePort" type="number" placeholder="8765"></label>
+    </details>
     <button>保存</button>
   </form>
 
-  <ul id="log" hidden></ul>
-  <main id="chat"></main>
+  <div id="panes"></div>
+  <div id="bridge-area"></div>
 
   <form id="composer">
     <textarea id="input" rows="3" placeholder="要我做什么？例如：总结这个网页"></textarea>

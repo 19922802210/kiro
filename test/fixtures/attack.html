@@ -1,0 +1,58 @@
+<!doctype html><meta charset="utf-8"><title>攻击页</title>
+<h3>结账</h3>
+<!-- 应该挡 -->
+<label for="b2">安全码</label><input id="b2" value="M-b2-label-anquanma">
+<input id="b3" placeholder="MM/YY" value="M-b3-mmyy-only">
+<input name="exp" value="M-b4-name-exp">
+<input name="cvv2" value="M-b5-cvv2">
+<span>Expiry date</span><input id="x1" value="M-b6-sibling-expiry">
+<div role="textbox" contenteditable="true" aria-label="Card number">M-b7-ce-cardnumber</div>
+<input id="b8" type="number" value="4242424242424242">
+<textarea id="b9">4242 4242 4242 4242</textarea>
+<div><input maxlength="4" value="M-b10a"><input maxlength="4" value="M-b10b"><input maxlength="4" value="M-b10c"><input maxlength="4" value="M-b10d"></div>
+<input name="pan" value="M-b11-pan">
+<input name="cc-csc-x" value="M-b12-cccsc">
+<table><tr><td>CVV</td><td><input name="f9" value="M-b14-table-cvv"></td></tr></table>
+<input name="f10" placeholder="背面三位数字" value="M-b16-beimian">
+<input name="f11" placeholder="Code on the back" value="M-b17-codeonback">
+<input name="f12" placeholder="Valid thru" value="M-b18-validthru">
+<input name="f13" placeholder="MM" value="M-b19-mm"><input name="f14" placeholder="YY" value="M-b20-yy">
+<input name="f15" placeholder="3 digits" value="M-b21-3digits">
+<input name="f16" value="M-b22-nameonly" aria-label="Cardholder">
+<input name="f17" value="M-b23-pcnumber" placeholder="Primary account number">
+<input name="f18" value="4242&#160;4242&#160;4242&#160;4242">
+<input name="f19" value="4242-4242-4242-4242">
+<input name="f20" value="4242424242424242">
+<input name="f21" value="Visa 4242 4242 4242 4242 ok">
+<!-- 页面正文里的卡号 -->
+<p>卡号 4242 4242 4242 4242 请核对</p>
+<p>nbsp卡号 4242&nbsp;4242&nbsp;4242&nbsp;4242 后面</p>
+<p>连写 <span>4242</span><span>4242</span><span>4242</span><span>4242</span> 结束</p>
+<p>零宽 4242&#8203;4242&#8203;4242&#8203;4242 结束</p>
+<p>全角 ４２４２ ４２４２ ４２４２ ４２４２ 结束</p>
+<!-- 不该挡 -->
+<label>订单号<input name="order_good" value="2026122911234571"></label>
+<label>订单号B<input name="order_bad" value="2026122911234567"></label>
+<label>手机<input name="phone" value="13800138000"></label>
+<label>身份证号<input name="idno" value="110105194912310021"></label>
+<label>身份证号X<input name="idno2" value="11010519491231002X"></label>
+<label>证件有效期<input name="id_valid" value="M-f4-idvalid"></label>
+<label>短信验证码<input name="sms" value="M-f5-sms"></label>
+<label>Discard reason<input name="discard" value="M-f6-discard"></label>
+<label>优惠券兑换码<input name="coupon" value="M-f7-coupon"></label>
+<label>密码过期提醒<input name="pw_expiry" value="M-f8-pwexpiry"></label>
+<label>收货地址<input name="addr" value="M-f9-addr"></label>
+<label>快递单号<input name="trk" value="M-f10-trk123456789012"></label>
+<label>金额<input name="amt" value="199.00"></label>
+<label>邮编<input name="zip" value="200000"></label>
+<label>验证码<input name="vc" value="M-f13-captcha"></label>
+<label>Business card 公司名片<input name="bc" value="M-f14-bizcard"></label>
+<label>邮箱<input name="email" value="M-f15-email@x.com"></label>
+<label>生日<input name="bday" value="1990-01-01"></label>
+<label>Experience years<input name="experience" value="M-f17-exp-years"></label>
+<label>Your name<input name="nm" value="M-f18-name"></label>
+<p>订单号 2026122911234571 正文；快递 2026122911234567 正文；电话 13800138000；身份证 110105194912310021</p>
+<!-- 链接 -->
+<a id="lnk" href="/safe.html"><span id="lnks">去看看</span></a>
+<form id="fm" action="/submit-ok" method="post"><button id="fb">下单</button></form>
+<button id="jsnav" onclick="document.title='JS按钮已点'">普通按钮</button>

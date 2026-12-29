@@ -1,20 +1,43 @@
 :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100vh; display: flex; flex-direction: column; }
-header, #composer, #settings, #log { padding: 8px 12px; }
-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid GrayText; }
+header, #composer, #settings { padding: 6px 12px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-bottom: 1px solid GrayText; }
+header > span:last-child { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+#status { font-size: 12px; color: GrayText; overflow: hidden; text-overflow: ellipsis; }
+#status.bad, #test-result.bad { color: red; }
+#test-result.ok { color: green; }
+
+#tabbar { display: flex; align-items: stretch; border-bottom: 1px solid GrayText; }
+#tabs { display: flex; overflow-x: auto; flex: 1; }
+.tab { display: flex; align-items: center; border-right: 1px solid GrayText; white-space: nowrap; }
+.tab button { border: 0; background: none; padding: 6px 6px; }
+.tab-name { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
+.tab:has([aria-selected=true]) { background: Highlight; }
+.tab:has([aria-selected=true]) button { color: HighlightText; }
+.tab-close { opacity: 0.7; }
+#add-tab { border: 0; padding: 0 12px; font-size: 18px; background: none; }
+#add-menu { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid GrayText; }
+#site-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+#custom-site { display: flex; gap: 6px; }
+#custom-site input { flex: 1; min-width: 0; font: inherit; }
+
 #settings { display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid GrayText; }
 #settings label { display: flex; flex-direction: column; }
-#log { max-height: 30vh; overflow: auto; margin: 0; list-style: none; font-size: 12px; border-bottom: 1px solid GrayText; }
-#chat { flex: 1; overflow: auto; padding: 12px; }
-#chat > div { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid GrayText; }
-#chat > .user { margin-left: 32px; background: Highlight; color: HighlightText; border-color: Highlight; }
-#chat > .error { border-color: red; }
+#settings small { color: GrayText; }
+#settings small.warn { color: #b45309; }
+#settings select, #settings input { font: inherit; }
+
+#panes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane.site iframe { flex: 1; border: 0; width: 100%; }
+.log { max-height: 30vh; overflow: auto; margin: 0; padding: 8px 12px; list-style: none; font-size: 12px; border-bottom: 1px solid GrayText; }
+.chat, #bridge-area { overflow: auto; padding: 12px; }
+.chat { flex: 1; }
+#bridge-area { max-height: 30vh; padding-top: 0; padding-bottom: 0; }
+.chat > div, #bridge-area > div { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid GrayText; }
+.chat > .user { margin-left: 32px; background: Highlight; color: HighlightText; border-color: Highlight; }
+.chat > .error { border-color: red; }
 #composer textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
 #composer div { display: flex; justify-content: flex-end; gap: 8px; }
 button { font: inherit; cursor: pointer; }
-
-#test-result.ok { color: green; }
-#test-result.bad { color: red; }
-#settings small { color: GrayText; }
-#settings select, #settings input { font: inherit; }

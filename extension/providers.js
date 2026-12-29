@@ -16,5 +16,21 @@ export const PROVIDERS = [
   { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: '',
     hint: '模型名在 openrouter.ai/models 里复制，格式像 厂商/模型名。',
     docs: 'https://openrouter.ai/docs/quickstart' },
+  { id: 'gemini', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-helium',
+    docs: 'https://aistudio.google.com/docs/openai' },
+  { id: 'mimo', name: '小米 MiMo（按量付费）', baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-flash',
+    docs: 'https://mimo.mi.com/docs/en-US/quick-start/summary/first-api-call.md' },
   { id: 'custom', name: '自定义（任何 OpenAI 兼容接口）', baseUrl: '', model: '' },
+];
+
+// 小米订阅（Token Plan）：地址含 token-plan，或密钥以 tp- / ttp- 开头。只提示，不拦。
+export function isMimoPlan({ baseUrl = '', apiKey = '' }) {
+  return /token-plan/i.test(baseUrl) || /^\s*t?tp-/i.test(apiKey);
+}
+
+// 官网型对话框的预设。核对日期：2026-12-29。
+export const SITES = [
+  { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/' },
+  { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app' },
+  { id: 'mimo', name: '小米 MiMo', url: 'https://mimo.mi.com/studio/' },
 ];

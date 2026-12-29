@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "小丁网页助手",
-  "version": "0.2.0",
-  "description": "侧边栏里的 AI 网页助手：读网页、填表、点按钮，动手前先问你。",
+  "version": "0.3.0",
+  "description": "侧边栏里的 AI 网页助手：读网页、填表、点按钮，动手前先问你。也能在侧边栏里打开 AI 官网。",
   "minimum_chrome_version": "116",
-  "permissions": ["sidePanel", "storage", "scripting", "tabs"],
+  "permissions": ["sidePanel", "storage", "scripting", "tabs", "declarativeNetRequestWithHostAccess"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "side_panel": { "default_path": "panel.html" },

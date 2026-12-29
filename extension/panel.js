@@ -1,57 +1,116 @@
 import { SYSTEM_PROMPT, NEEDS_APPROVAL, callModel, chatUrl, runAgent, testConnection } from './agent.js';
-import { PROVIDERS } from './providers.js';
+import { PROVIDERS, SITES, isMimoPlan } from './providers.js';
 import { readPage, actOnPage } from './page.js';
+import { embedRules } from './embed.js';
 
 const $ = (id) => document.getElementById(id);
 const settingsForm = $('settings');
-let settings = {};
-let messages = [{ role: 'system', content: SYSTEM_PROMPT }];
-let abort = null;
-let target = null; // 最近一次 read_page 的标签页和网址
-let labels = new Map();
-let kinds = new Map(); // ref -> { kind, href }：点击会做什么，批准卡片上要写清楚
-let bridging = false; // 正在替外部 AI 软件执行操作
+const API_FIELDS = ['provider', 'baseUrl', 'apiKey', 'model'];
+let global = {}; // 所有框共用的设置：连接密钥、连接端口
+let tabs = []; // [{ id, type: 'api'|'site', title, settings?, url? }]
+let activeId = null;
+const states = new Map(); // 框 id -> 运行时状态
 let bridge = null; // 桥连接的 AbortController
-let view = []; // 聊天区里每一条：{ text, kind, pending }
-let logLines = []; // 操作记录
-let committed = messages.slice(); // 上一次完整结束时的对话，关掉再开就恢复它
+let bridging = false; // 正在替外部 AI 软件执行操作
 
-// 对话和记录存在本机，关掉侧边栏再打开还在
-let saving = Promise.resolve();
-function save() {
-  const session = { messages: committed, view, logLines };
-  saving = saving.then(() => chrome.storage.local.set({ session })).catch(() => {});
+const newId = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const sessionKey = (id) => `session:${id}`;
+const active = () => states.get(activeId);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function saveTabs() {
+  return chrome.storage.local.set({ tabs, activeTab: activeId });
 }
 
-function render(entry) {
+// ---------- 每个接口框的聊天区 ----------
+
+function makeState(tab) {
+  const pane = document.createElement('div');
+  pane.className = `pane ${tab.type}`;
+  pane.dataset.id = tab.id;
+  pane.hidden = true;
+  const s = { tab, pane, abort: null, target: null, labels: new Map(), kinds: new Map() };
+  if (tab.type === 'site') {
+    const frame = document.createElement('iframe');
+    frame.allow = 'clipboard-read; clipboard-write';
+    frame.title = tab.title;
+    frame.src = tab.url;
+    pane.append(frame);
+  } else {
+    s.logEl = document.createElement('ul');
+    s.logEl.className = 'log';
+    s.logEl.hidden = true;
+    s.chatEl = document.createElement('main');
+    s.chatEl.className = 'chat';
+    pane.append(s.logEl, s.chatEl);
+    s.messages = [{ role: 'system', content: SYSTEM_PROMPT }];
+    s.committed = s.messages.slice(); // 上一次完整结束时的对话，关掉再开就恢复它
+    s.view = []; // 聊天区里每一条：{ text, kind, pending }
+    s.logLines = []; // 操作记录
+    s.saving = Promise.resolve();
+    s.persist = true;
+  }
+  $('panes').append(pane);
+  states.set(tab.id, s);
+  return s;
+}
+
+// 对话和记录存在本机，关掉侧边栏再打开还在
+function save(s) {
+  if (!s.persist) return;
+  const session = { messages: s.committed, view: s.view, logLines: s.logLines };
+  s.saving = s.saving.then(() => chrome.storage.local.set({ [sessionKey(s.tab.id)]: session })).catch(() => {});
+}
+
+function render(s, entry) {
   const div = document.createElement('div');
   div.className = entry.kind;
   div.textContent = entry.text;
-  $('chat').append(div);
+  s.chatEl.append(div);
   return div;
 }
 
-function show(text, kind = 'bot', pending = false) {
+function show(s, text, kind = 'bot', pending = false) {
   const entry = { text, kind, pending };
-  view.push(entry);
-  const div = render(entry);
-  div.scrollIntoView();
-  save();
+  s.view.push(entry);
+  const div = render(s, entry);
+  div.scrollIntoView({ block: 'nearest' });
+  save(s);
   return { div, entry };
 }
 
-function addLog(text) {
+function addLog(s, text) {
   const li = document.createElement('li');
   li.textContent = text;
-  $('log').append(li);
+  s.logEl.append(li);
 }
 
-function record(text) {
+function record(s, text) {
   const line = `${new Date().toLocaleTimeString()} ${text}`;
-  logLines.push(line);
-  addLog(line);
-  save();
+  s.logLines.push(line);
+  addLog(s, line);
+  save(s);
 }
+
+function restore(s, saved) {
+  if (saved?.messages?.[0]?.role !== 'system') return;
+  s.messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...saved.messages.slice(1)];
+  s.committed = s.messages.slice();
+  s.view = saved.view || [];
+  s.logLines = saved.logLines || [];
+  // 没点完的“允许/拒绝”卡片已经作废，标出来
+  for (const entry of s.view) {
+    if (entry.pending) {
+      entry.text += '（侧边栏关闭了，这个请求已作废）';
+      entry.pending = false;
+    }
+    render(s, entry);
+  }
+  s.logLines.forEach((l) => addLog(s, l));
+}
+
+// ---------- 操作网页 ----------
+
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) throw new Error('没有找到当前标签页');
@@ -66,21 +125,21 @@ async function inject(tabId, func, args = []) {
 }
 
 // 批准时看到的网页，必须就是执行时的网页
-async function checkedTarget() {
-  if (!target) throw new Error('请先 read_page');
+async function checkedTarget(s) {
+  if (!s.target) throw new Error('请先 read_page');
   const tab = await activeTab();
-  if (tab.id !== target.tabId || tab.url !== target.url) throw new Error('网页已经变了，请重新 read_page');
+  if (tab.id !== s.target.tabId || tab.url !== s.target.url) throw new Error('网页已经变了，请重新 read_page');
   return tab.id;
 }
 
-async function runTool(name, args) {
+async function runTool(s, name, args) {
   if (name === 'read_page') {
     const tab = await activeTab();
     const page = await inject(tab.id, readPage);
-    target = { tabId: tab.id, url: tab.url };
-    labels = new Map(page.elements.map((e) => [e.ref, e.label || e.tag]));
-    kinds = new Map(page.elements.map((e) => [e.ref, { kind: e.kind, href: e.href }]));
-    record(`读取网页：${page.title}`);
+    s.target = { tabId: tab.id, url: tab.url };
+    s.labels = new Map(page.elements.map((e) => [e.ref, e.label || e.tag]));
+    s.kinds = new Map(page.elements.map((e) => [e.ref, { kind: e.kind, href: e.href }]));
+    record(s, `读取网页：${page.title}`);
     return page;
   }
   if (name === 'open_url') {
@@ -89,48 +148,49 @@ async function runTool(name, args) {
     const tab = await activeTab();
     await chrome.tabs.update(tab.id, { url: url.href });
     await waitForLoad(tab.id);
-    target = null;
-    record(`打开：${url.href}`);
+    s.target = null;
+    record(s, `打开：${url.href}`);
     return { ok: true };
   }
   const actions = { click: 'click', type_text: 'type', scroll: 'scroll' };
   if (!actions[name]) throw new Error(`没有这个工具：${name}`);
-  const tabId = name === 'scroll' ? (await activeTab()).id : await checkedTarget();
-  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null, name === 'click' ? kinds.get(String(args.ref))?.href ?? '' : null]);
-  record(`${describe(name, args)} → ${result.error || '完成'}`);
-  await new Promise((r) => setTimeout(r, 800));
+  const tabId = name === 'scroll' ? (await activeTab()).id : await checkedTarget(s);
+  const expectHref = name === 'click' ? s.kinds.get(String(args.ref))?.href ?? '' : null;
+  const result = await inject(tabId, actOnPage, [actions[name], args.ref ?? null, args.text ?? args.direction ?? null, expectHref]);
+  record(s, `${describe(s, name, args)} → ${result.error || '完成'}`);
+  await sleep(800);
   return result;
 }
 
 async function waitForLoad(tabId) {
   for (let i = 0; i < 50; i++) {
-    await new Promise((r) => setTimeout(r, 300));
+    await sleep(300);
     if ((await chrome.tabs.get(tabId)).status === 'complete') return;
   }
 }
 
-function describe(name, args) {
+function describe(s, name, args) {
   if (name === 'click') {
-    const { kind = '元素', href } = kinds.get(String(args.ref)) ?? {};
+    const { kind = '元素', href } = s.kinds.get(String(args.ref)) ?? {};
     const where = href ? `\n${kind === '链接' ? '链接目标' : '表单发往'}：${href}` : '';
-    return `点击${kind}「${labels.get(String(args.ref)) ?? args.ref}」${where}`;
+    return `点击${kind}「${s.labels.get(String(args.ref)) ?? args.ref}」${where}`;
   }
-  if (name === 'type_text') return `在「${labels.get(String(args.ref)) ?? args.ref}」输入：${args.text}`;
+  if (name === 'type_text') return `在「${s.labels.get(String(args.ref)) ?? args.ref}」输入：${args.text}`;
   if (name === 'open_url') return `打开网址：${args.url}`;
   return `滚动：${args.direction}`;
 }
 
-function approve(name, args, signal = abort.signal) {
+function approve(s, name, args, signal) {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve(false);
-    const { div: card, entry } = show(`要执行：${describe(name, args)}\n网页：${target?.url ?? '当前标签页'}\n`, 'bot', true);
+    const { div: card, entry } = show(s, `要执行：${describe(s, name, args)}\n网页：${s.target?.url ?? '当前标签页'}\n`, 'bot', true);
     const done = (ok) => {
       signal.removeEventListener('abort', onAbort);
       card.querySelectorAll('button').forEach((b) => b.remove());
       card.append(ok ? '已允许' : '已拒绝');
       entry.text += ok ? '已允许' : '已拒绝';
       entry.pending = false;
-      save();
+      save(s);
       resolve(ok);
     };
     const onAbort = () => done(false);
@@ -142,26 +202,27 @@ function approve(name, args, signal = abort.signal) {
       button.onclick = () => done(ok);
       card.append(button, ' ');
     }
-    card.scrollIntoView();
+    card.scrollIntoView({ block: 'nearest' });
   });
 }
 
-function busy(on) {
-  $('send').disabled = on;
-  $('clear').disabled = on;
-  $('stop').hidden = !on;
-}
+// ---------- 外部 AI 软件经由桥发来的请求（在侧边栏底部单独显示，不进任何对话） ----------
 
-// 执行外部 AI 软件经由桥发来的一个请求
+const bridgeState = {
+  tab: { id: 'bridge' }, chatEl: $('bridge-area'), view: [], logLines: [], persist: false,
+  target: null, labels: new Map(), kinds: new Map(),
+};
+bridgeState.logEl = document.createElement('ul');
+
 async function serve({ name, args }) {
-  if (abort) return { error: '插件里的对话正在进行，请稍后再试' };
+  if ([...states.values()].some((s) => s.abort)) return { error: '插件里的对话正在进行，请稍后再试' };
   bridging = true;
   try {
     // 超时短于桥的 120 秒，避免对方放弃之后才执行
-    if (NEEDS_APPROVAL.has(name) && !(await approve(name, args, AbortSignal.timeout(100_000)))) {
+    if (NEEDS_APPROVAL.has(name) && !(await approve(bridgeState, name, args, AbortSignal.timeout(100_000)))) {
       return { error: '用户拒绝了这个操作' };
     }
-    return await runTool(name, args);
+    return await runTool(bridgeState, name, args);
   } catch (e) {
     return { error: e.message };
   } finally {
@@ -172,74 +233,156 @@ async function serve({ name, args }) {
 async function connectBridge() {
   bridge?.abort();
   const mine = (bridge = new AbortController());
-  if (!settings.bridgeToken) return;
-  const base = `http://127.0.0.1:${Number(settings.bridgePort) || 8765}`;
-  const headers = { Authorization: `Bearer ${settings.bridgeToken}` };
+  if (!global.bridgeToken) return;
+  const base = `http://127.0.0.1:${Number(global.bridgePort) || 8765}`;
+  const headers = { Authorization: `Bearer ${global.bridgeToken}` };
   while (!mine.signal.aborted) {
     try {
       const res = await fetch(`${base}/next`, { headers, signal: mine.signal });
-      if (res.status === 401) return show('连接密钥不对。', 'error');
+      if (res.status === 401) return status('连接密钥不对。', true);
       if (res.status !== 200) continue;
       const request = await res.json();
       const result = await serve(request);
       await fetch(`${base}/result`, { method: 'POST', headers, body: JSON.stringify({ id: request.id, result }) });
     } catch {
       // 桥没启动，稍后重试
-      await new Promise((r) => setTimeout(r, 2000));
+      await sleep(2000);
     }
   }
 }
 
-$('composer').onsubmit = async (event) => {
-  event.preventDefault();
-  const text = $('input').value.trim();
-  if (!text || abort || bridging) return;
-  if (!settings.baseUrl || !settings.model) {
-    settingsForm.hidden = false;
-    show('请先填好设置。', 'error');
-    return;
+// ---------- 标签（多个对话框） ----------
+
+function status(text, bad = false) {
+  $('status').textContent = text;
+  $('status').className = bad ? 'bad' : '';
+}
+
+function renderTabs() {
+  const bar = $('tabs');
+  bar.replaceChildren();
+  for (const tab of tabs) {
+    const wrap = document.createElement('span');
+    wrap.className = 'tab';
+    wrap.dataset.id = tab.id;
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.role = 'tab';
+    name.className = 'tab-name';
+    name.textContent = tab.title;
+    name.title = tab.type === 'site' ? tab.url : '接口助手';
+    name.setAttribute('aria-selected', String(tab.id === activeId));
+    name.onclick = () => activate(tab.id);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'tab-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', `关闭 ${tab.title}`);
+    close.onclick = () => closeTab(tab.id);
+    wrap.append(name, close);
+    bar.append(wrap);
   }
-  $('input').value = '';
-  show(text, 'user');
-  messages.push({ role: 'user', content: text });
-  abort = new AbortController();
-  busy(true);
+}
+
+function activate(id) {
+  activeId = id;
+  for (const s of states.values()) s.pane.hidden = s.tab.id !== id;
+  const s = active();
+  const isApi = s.tab.type === 'api';
+  for (const el of [$('composer'), $('clear'), $('toggle-log'), $('toggle-settings')]) el.hidden = !isApi;
+  for (const el of [$('login'), $('reload')]) el.hidden = isApi;
+  settingsForm.hidden = true;
+  if (isApi) {
+    fillSettings(s.tab.settings);
+    if (!s.tab.settings.baseUrl && !s.view.length) settingsForm.hidden = false;
+    busy(Boolean(s.abort));
+    s.chatEl.lastElementChild?.scrollIntoView({ block: 'nearest' });
+  }
+  renderTabs();
+  saveTabs();
+}
+
+function titleFor(settings) {
+  return PROVIDERS.find((p) => p.id === settings.provider && p.id !== 'custom')?.name.replace(/（.*）/, '') || '助手';
+}
+
+async function addTab(tab) {
+  tabs.push(tab);
+  if (tab.type === 'site') await syncEmbedRules();
+  makeState(tab);
+  activate(tab.id);
+}
+
+function newApiTab(settings = { provider: 'custom' }) {
+  return { id: newId(), type: 'api', title: titleFor(settings), settings };
+}
+
+async function closeTab(id) {
+  const s = states.get(id);
+  if (s.tab.type === 'api' && s.view.length && !confirm(`关闭「${s.tab.title}」？这个框的对话记录会删除。`)) return;
+  s.abort?.abort();
+  s.pane.remove();
+  states.delete(id);
+  const index = tabs.findIndex((t) => t.id === id);
+  tabs.splice(index, 1);
+  await chrome.storage.local.remove(sessionKey(id));
+  if (s.tab.type === 'site') await syncEmbedRules();
+  if (!tabs.length) return addTab(newApiTab());
+  if (activeId === id) activate(tabs[Math.max(0, index - 1)].id);
+  else {
+    renderTabs();
+    saveTabs();
+  }
+}
+
+// 只放开本插件侧边栏里的框，只针对用户加的网站。规则在 embed.js 里。
+async function syncEmbedRules() {
+  const hosts = [...new Set(tabs.filter((t) => t.type === 'site').map((t) => new URL(t.url).hostname))];
+  const old = await chrome.declarativeNetRequest.getSessionRules();
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: old.map((r) => r.id),
+    addRules: embedRules(hosts, chrome.runtime.id),
+  });
+}
+
+$('add-tab').onclick = () => ($('add-menu').hidden = !$('add-menu').hidden);
+for (const site of SITES) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.dataset.add = site.id;
+  b.textContent = `${site.name} 官网`;
+  b.title = site.url;
+  $('site-presets').append(b);
+}
+$('add-menu').onclick = async (e) => {
+  const kind = e.target.closest('button[data-add]')?.dataset.add;
+  if (!kind) return;
+  $('add-menu').hidden = true;
+  if (kind === 'api') return addTab(newApiTab());
+  const site = SITES.find((x) => x.id === kind);
+  await addTab({ id: newId(), type: 'site', title: site.name, url: site.url });
+};
+$('custom-site').onsubmit = async (e) => {
+  e.preventDefault();
+  let url;
   try {
-    await runAgent({
-      messages,
-      model: (m, signal) => callModel(settings, m, signal),
-      runTool,
-      approve,
-      onText: (t) => show(t),
-      signal: abort.signal,
-    });
-  } catch (e) {
-    show(e.name === 'AbortError' ? '已停止。' : e.message, e.name === 'AbortError' ? 'bot' : 'error');
-  } finally {
-    abort = null;
-    busy(false);
-    committed = trim(messages);
-    save();
+    url = new URL(e.target.elements.url.value.trim());
+  } catch {
+    return status('网址格式不对，应该像 https://example.com', true);
   }
+  if (url.protocol !== 'https:') return status('官网框只能打开 https:// 开头的网址', true);
+  $('add-menu').hidden = true;
+  e.target.reset();
+  await addTab({ id: newId(), type: 'site', title: url.hostname.replace(/^www\./, ''), url: url.href });
 };
 
-$('input').onkeydown = (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    $('composer').requestSubmit();
-  }
-};
-$('stop').onclick = () => abort?.abort();
-$('clear').onclick = () => {
-  messages = messages.slice(0, 1);
-  committed = messages.slice();
-  view = [];
-  logLines = [];
-  target = null;
-  $('chat').replaceChildren();
-  $('log').replaceChildren();
-  save();
-};
+// ---------- 发送、停止、新对话 ----------
+
+function busy(on) {
+  $('send').disabled = on;
+  $('clear').disabled = on;
+  $('stop').hidden = !on;
+}
 
 // 对话太长会超出存储和模型的上限：从最早的提问开始丢，直到够小
 function trim(list, limit = 1_500_000) {
@@ -251,26 +394,106 @@ function trim(list, limit = 1_500_000) {
   }
   return out;
 }
-$('toggle-log').onclick = () => ($('log').hidden = !$('log').hidden);
-$('toggle-settings').onclick = () => (settingsForm.hidden = !settingsForm.hidden);
 
-settingsForm.onsubmit = async (event) => {
+$('composer').onsubmit = async (event) => {
   event.preventDefault();
-  const next = Object.fromEntries(new FormData(settingsForm));
-  try {
-    if (next.baseUrl) chatUrl(next.baseUrl);
-  } catch (e) {
-    show(e.message, 'error');
+  const s = active();
+  const text = $('input').value.trim();
+  if (!text || s.tab.type !== 'api' || s.abort || bridging) return;
+  const settings = s.tab.settings;
+  if (!settings.baseUrl || !settings.model) {
+    settingsForm.hidden = false;
+    show(s, '请先填好设置。', 'error');
     return;
   }
-  settings = next;
-  await chrome.storage.local.set({ settings });
-  settingsForm.hidden = true;
-  show('设置已保存。');
-  connectBridge();
+  $('input').value = '';
+  show(s, text, 'user');
+  s.messages.push({ role: 'user', content: text });
+  s.abort = new AbortController();
+  busy(true);
+  try {
+    await runAgent({
+      messages: s.messages,
+      model: (m, signal) => callModel(settings, m, signal),
+      runTool: (name, args) => runTool(s, name, args),
+      approve: (name, args) => approve(s, name, args, s.abort.signal),
+      onText: (t) => show(s, t),
+      signal: s.abort.signal,
+    });
+  } catch (e) {
+    show(s, e.name === 'AbortError' ? '已停止。' : e.message, e.name === 'AbortError' ? 'bot' : 'error');
+  } finally {
+    s.abort = null;
+    if (active() === s) busy(false);
+    s.committed = trim(s.messages);
+    save(s);
+  }
 };
 
-// 服务商下拉：选了就自动填地址和推荐模型（自定义不动）
+$('input').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    $('composer').requestSubmit();
+  }
+};
+$('stop').onclick = () => active()?.abort?.abort();
+$('clear').onclick = () => {
+  const s = active();
+  s.messages = s.messages.slice(0, 1);
+  s.committed = s.messages.slice();
+  s.view = [];
+  s.logLines = [];
+  s.target = null;
+  s.chatEl.replaceChildren();
+  s.logEl.replaceChildren();
+  save(s);
+};
+$('toggle-log').onclick = () => (active().logEl.hidden = !active().logEl.hidden);
+$('toggle-settings').onclick = () => (settingsForm.hidden = !settingsForm.hidden);
+
+// ---------- 官网框：只显示官网，让用户自己聊。插件不往里填字，也不读回复 ----------
+
+function reloadSite(s) {
+  const frame = s.pane.querySelector('iframe');
+  frame.src = s.tab.url;
+}
+$('reload').onclick = () => reloadSite(active());
+
+// 登录：在普通标签页打开官网（密码只在普通标签页里输入）。
+// 用户关掉那个标签页，或者回到侧边栏点一下，官网框就自动刷新，带上刚登录的账号。
+let loginWait = null; // { stateId, tabId }
+$('login').onclick = async () => {
+  const s = active();
+  const tab = await chrome.tabs.create({ url: s.tab.url, active: true });
+  loginWait = { stateId: s.tab.id, tabId: tab.id };
+  status('请在新打开的标签页里登录，登录完回到这里。');
+};
+function finishLogin() {
+  if (!loginWait) return;
+  const s = states.get(loginWait.stateId);
+  loginWait = null;
+  if (s) {
+    reloadSite(s);
+    status('已刷新。');
+  }
+}
+chrome.tabs.onRemoved.addListener((tabId) => tabId === loginWait?.tabId && finishLogin());
+window.addEventListener('focus', finishLogin);
+
+// “复制本页”：当前网页的文字，按同样的规则打码（框里填的内容不复制，卡号遮掉）
+$('copy-page').onclick = async () => {
+  try {
+    const tab = await activeTab();
+    const page = await inject(tab.id, readPage);
+    await navigator.clipboard.writeText(`${page.title}\n${page.url}\n\n${page.text}`);
+    status('已复制本页文字。');
+  } catch (e) {
+    status(`复制失败：${e.message}`, true);
+  }
+};
+
+// ---------- 设置（每个接口框各一份；连接密钥是共用的） ----------
+
 const providerSelect = settingsForm.elements.provider;
 for (const p of PROVIDERS) providerSelect.append(new Option(p.name, p.id));
 
@@ -280,13 +503,32 @@ function showHint() {
   return p;
 }
 
+function showPlanWarning() {
+  const f = settingsForm.elements;
+  $('plan-warning').hidden = !isMimoPlan({ baseUrl: f.baseUrl.value, apiKey: f.apiKey.value });
+}
+
+function fillSettings(settings = {}) {
+  for (const key of API_FIELDS) settingsForm.elements[key].value = settings[key] ?? '';
+  if (!providerSelect.value) providerSelect.value = 'custom';
+  settingsForm.elements.bridgeToken.value = global.bridgeToken ?? '';
+  settingsForm.elements.bridgePort.value = global.bridgePort ?? '';
+  $('test-result').textContent = '';
+  showHint();
+  showPlanWarning();
+}
+
 providerSelect.onchange = () => {
   const p = showHint();
-  if (!p || p.id === 'custom') return;
-  settingsForm.elements.baseUrl.value = p.baseUrl;
-  settingsForm.elements.model.value = p.model;
   $('test-result').textContent = '';
+  if (p && p.id !== 'custom') {
+    settingsForm.elements.baseUrl.value = p.baseUrl;
+    settingsForm.elements.model.value = p.model;
+  }
+  showPlanWarning();
 };
+settingsForm.elements.baseUrl.oninput = showPlanWarning;
+settingsForm.elements.apiKey.oninput = showPlanWarning;
 
 $('test').onclick = async () => {
   const out = $('test-result');
@@ -298,27 +540,51 @@ $('test').onclick = async () => {
   $('test').disabled = false;
 };
 
-settings = (await chrome.storage.local.get('settings')).settings || {};
-for (const [key, value] of Object.entries(settings)) if (settingsForm.elements[key]) settingsForm.elements[key].value = value;
-if (!providerSelect.value) providerSelect.value = 'custom';
-showHint();
-settingsForm.hidden = Boolean(settings.baseUrl || settings.bridgeToken);
-
-// 恢复上次的对话。没点完的“允许/拒绝”卡片已经作废，标出来
-const saved = (await chrome.storage.local.get('session')).session;
-if (saved?.messages?.[0]?.role === 'system') {
-  messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...saved.messages.slice(1)];
-  committed = messages.slice();
-  view = saved.view || [];
-  logLines = saved.logLines || [];
-  for (const entry of view) {
-    if (entry.pending) {
-      entry.text += '（侧边栏关闭了，这个请求已作废）';
-      entry.pending = false;
-    }
-    render(entry);
+settingsForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const s = active();
+  const form = Object.fromEntries(new FormData(settingsForm));
+  try {
+    if (form.baseUrl) chatUrl(form.baseUrl);
+  } catch (e) {
+    show(s, e.message, 'error');
+    return;
   }
-  logLines.forEach(addLog);
-  $('chat').lastElementChild?.scrollIntoView();
+  s.tab.settings = Object.fromEntries(API_FIELDS.map((k) => [k, form[k] ?? '']));
+  s.tab.title = titleFor(s.tab.settings);
+  global = { bridgeToken: form.bridgeToken, bridgePort: form.bridgePort };
+  await chrome.storage.local.set({ settings: global });
+  await saveTabs();
+  renderTabs();
+  settingsForm.hidden = true;
+  show(s, '设置已保存。');
+  connectBridge();
+};
+
+// ---------- 启动：读出保存的框；老版本的设置和记录搬进第一个接口框 ----------
+
+const stored = await chrome.storage.local.get(['settings', 'tabs', 'activeTab', 'session']);
+global = stored.settings || {};
+if (Array.isArray(stored.tabs) && stored.tabs.length) {
+  tabs = stored.tabs;
+} else {
+  const old = Object.fromEntries(API_FIELDS.map((k) => [k, global[k] ?? '']));
+  if (!old.provider) old.provider = 'custom';
+  const first = newApiTab(old);
+  tabs = [first];
+  const moved = { tabs };
+  if (stored.session) moved[sessionKey(first.id)] = stored.session;
+  global = { bridgeToken: global.bridgeToken, bridgePort: global.bridgePort };
+  moved.settings = global;
+  // 先写新的，再删旧的，中途出错也不会丢
+  await chrome.storage.local.set(moved);
+  await chrome.storage.local.remove('session');
 }
+await syncEmbedRules();
+const sessions = await chrome.storage.local.get(tabs.filter((t) => t.type === 'api').map((t) => sessionKey(t.id)));
+for (const tab of tabs) {
+  const s = makeState(tab);
+  if (tab.type === 'api') restore(s, sessions[sessionKey(tab.id)]);
+}
+activate(tabs.some((t) => t.id === stored.activeTab) ? stored.activeTab : tabs[0].id);
 connectBridge();

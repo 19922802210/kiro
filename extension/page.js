@@ -1,28 +1,41 @@
 // 这两个函数会被注入到网页里运行，所以必须自包含，不能引用外部变量。
 // 它们依赖先注入的 guard.js（银行卡保护，放在 globalThis.__xd）。
 
+// 框里已填的内容一律不读，只说“已填/空”。正文里的卡号遮掉。
 export function readPage() {
   const xd = globalThis.__xd;
   if (!xd) throw new Error('页面保护没有加载，已停止读取');
   document.querySelectorAll('[data-xd-ref]').forEach((el) => el.removeAttribute('data-xd-ref'));
-  const blocked = xd.blocked();
-  const selector = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[contenteditable=true]';
+  const typing = 'input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox]';
+  const selector = `a[href],button,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],${typing}`;
+  // label 里的文字，不含里面框的内容（textarea 和 select 的 textContent 就是它们的内容）
+  const labelText = (node) => {
+    if (!node) return '';
+    let out = '';
+    for (const c of node.childNodes) {
+      if (c.nodeType === 3) out += c.textContent;
+      else if (c.nodeType === 1 && !c.matches(typing + ',select')) out += labelText(c);
+    }
+    return out;
+  };
   const elements = [];
   for (const el of document.querySelectorAll(selector)) {
     if (elements.length >= 200) break;
+    // 可编辑区域里的子元素不单独列出
+    if (el.parentElement?.closest('[contenteditable]:not([contenteditable=false])')) continue;
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     if (!box.width || !box.height || style.visibility === 'hidden') continue;
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'password' || type === 'hidden') continue;
-    if (blocked.has(el)) continue;
+    const isTyping = el.matches(typing) && !['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color'].includes(type);
     const ref = String(elements.length + 1);
     el.setAttribute('data-xd-ref', ref);
     const label =
       el.getAttribute('aria-label') ||
-      el.labels?.[0]?.innerText ||
+      labelText(el.labels?.[0]) ||
       el.getAttribute('placeholder') ||
-      (el.isContentEditable ? '' : el.innerText) ||
+      (isTyping || el.tagName === 'SELECT' ? '' : el.innerText) ||
       (type === 'submit' || type === 'button' ? el.value : '') ||
       el.getAttribute('name') ||
       el.getAttribute('title') ||
@@ -41,22 +54,33 @@ export function readPage() {
         item.href = (el.getAttribute('formaction') ? el.formAction : el.form.action).slice(0, 300);
       }
     }
-    if (el.tagName === 'SELECT') item.options = [...el.options].slice(0, 50).map((o) => xd.scrub(o.text));
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') item.value = xd.scrub(String(el.value).slice(0, 80));
+    if (isTyping) {
+      const value = el.isContentEditable || !('value' in el) ? el.textContent : el.value;
+      item.filled = String(value || '').trim() ? '已填' : '空';
+      if (xd.isBlocked(el)) item.note = '银行卡相关，不能填';
+    } else if (el.tagName === 'SELECT') {
+      item.options = [...el.options].slice(0, 50).map((o) => xd.scrub(o.text));
+      item.selected = xd.scrub(el.selectedOptions[0]?.text ?? '');
+    } else if (type === 'checkbox' || type === 'radio') {
+      item.checked = el.checked;
+    }
     elements.push(item);
   }
-  // 读正文前，先把不能读的框暂时藏起来，正文里就不会带上它们的内容
-  const hidden = [...blocked].map((el) => [el, el.style.display]);
+  // 读正文前，先把多行框和可编辑区域暂时藏起来，正文里就不会带上里面写的内容
+  const hidden = [...document.querySelectorAll('textarea,[contenteditable]:not([contenteditable=false]),[role=textbox]')].map((el) => [
+    el,
+    el.style.getPropertyValue('display'),
+    el.style.getPropertyPriority('display'),
+  ]);
   let text = '';
   try {
-    hidden.forEach(([el]) => (el.style.display = 'none'));
+    hidden.forEach(([el]) => el.style.setProperty('display', 'none', 'important'));
     text = document.body?.innerText || '';
   } finally {
-    hidden.forEach(([el, d]) => (el.style.display = d));
+    hidden.forEach(([el, d, p]) => (d ? el.style.setProperty('display', d, p) : el.style.removeProperty('display')));
   }
-  return { title: document.title, url: location.href, text: xd.scrub(text.slice(0, 8000)), elements };
+  return { title: xd.scrub(document.title), url: xd.scrub(location.href), text: xd.scrub(text.slice(0, 8000)), elements };
 }
-
 export function actOnPage(action, ref, value, expectHref) {
   if (action === 'scroll') {
     window.scrollBy(0, (value === 'up' ? -1 : 1) * window.innerHeight * 0.8);
@@ -68,7 +92,10 @@ export function actOnPage(action, ref, value, expectHref) {
   if (!el) return { error: '找不到这个元素，请重新读网页' };
   if ((el.getAttribute('type') || '').toLowerCase() === 'password') return { error: '不允许操作密码框' };
   // 网页自己的脚本可能给卡号框也贴上 ref，所以这里再查一遍
-  if (xd.blocked().has(el)) return { error: '不允许操作银行卡相关的框' };
+  if (action === 'type') {
+    if (xd.hasCard(value ?? '')) return { error: '不允许写入像银行卡号的内容' };
+    if (xd.isBlocked(el)) return { error: '不允许操作银行卡相关的框' };
+  }
   if (action === 'click') {
     const link = el.closest('a[href]');
     const form = !link && el.form && el.matches('button,input') ? (el.getAttribute('formaction') ? el.formAction : el.form.action) : '';

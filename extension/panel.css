@@ -1,45 +1,116 @@
-:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+/* 小丁网页助手侧边栏：简洁、圆角、跟随系统深浅色。不用外部字体、图片或脚本。 */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f4f7fd;
+  --surface-2: #e9eff9;
+  --line: #e1e7f2;
+  --text: #1b2433;
+  --muted: #6b778c;
+  --accent: #2563eb;
+  --accent-text: #ffffff;
+  --accent-soft: #e6eefe;
+  --bad: #d92d20;
+  --bad-soft: #fdecea;
+  --ok: #138a4b;
+  --warn: #b45309;
+  --warn-soft: #fff4e0;
+  --r: 12px;
+  font: 14px/1.5 system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12161d;
+    --surface: #1b212b;
+    --surface-2: #252d3a;
+    --line: #2b3342;
+    --text: #e8edf6;
+    --muted: #93a0b6;
+    --accent: #5b8cff;
+    --accent-text: #0b1220;
+    --accent-soft: #1f2d4d;
+    --bad: #ff7b72;
+    --bad-soft: #3a1f1f;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --warn-soft: #3a2f14;
+  }
+}
+* { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100vh; display: flex; flex-direction: column; }
-header, #composer, #settings { padding: 6px 12px; }
-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-bottom: 1px solid GrayText; }
-header > span:last-child { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-#status { font-size: 12px; color: GrayText; overflow: hidden; text-overflow: ellipsis; }
-#status.bad, #test-result.bad { color: red; }
-#test-result.ok { color: green; }
+body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
 
-#tabbar { display: flex; align-items: stretch; border-bottom: 1px solid GrayText; }
-#tabs { display: flex; overflow-x: auto; flex: 1; }
-.tab { display: flex; align-items: center; border-right: 1px solid GrayText; white-space: nowrap; }
-.tab button { border: 0; background: none; padding: 6px 6px; }
-.tab-name { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
-.tab:has([aria-selected=true]) { background: Highlight; }
-.tab:has([aria-selected=true]) button { color: HighlightText; }
-.tab-close { opacity: 0.7; }
-#add-tab { border: 0; padding: 0 12px; font-size: 18px; background: none; }
-#add-menu { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid GrayText; }
+button { font: inherit; font-size: 13px; cursor: pointer; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; line-height: 1.4; white-space: nowrap; }
+button:hover { background: var(--surface-2); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+input, select, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+/* 标签栏 */
+#tabbar { display: flex; align-items: center; gap: 4px; padding: 6px 8px 0; background: var(--surface); border-bottom: 1px solid var(--line); }
+#tabs { display: flex; gap: 4px; overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; }
+#tabs::-webkit-scrollbar { display: none; }
+.tab { display: flex; align-items: center; flex: none; border-radius: 10px 10px 0 0; border: 1px solid transparent; border-bottom: 0; white-space: nowrap; }
+.tab button { border: 0; background: none; border-radius: 0; padding: 6px 4px; color: var(--muted); }
+.tab-name { max-width: 9em; overflow: hidden; text-overflow: ellipsis; padding-left: 10px !important; }
+.tab-close { padding-right: 8px !important; opacity: 0.7; }
+.tab-close:hover { opacity: 1; background: none !important; color: var(--bad) !important; }
+.tab:has([aria-selected=true]) { background: var(--bg); border-color: var(--line); position: relative; top: 1px; }
+.tab:has([aria-selected=true]) button { color: var(--text); font-weight: 600; background: none; }
+#add-tab { flex: none; width: 28px; height: 28px; padding: 0; margin-bottom: 4px; font-size: 18px; line-height: 1; border-radius: 50%; color: var(--accent); background: var(--bg); }
+
+#add-menu { display: flex; flex-direction: column; gap: 8px; margin: 8px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
 #site-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+#add-menu button[data-add], #site-presets button { text-align: left; white-space: normal; border-radius: 10px; background: var(--bg); }
 #custom-site { display: flex; gap: 6px; }
-#custom-site input { flex: 1; min-width: 0; font: inherit; }
+#custom-site input { flex: 1; }
 
-#settings { display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid GrayText; }
-#settings label { display: flex; flex-direction: column; }
-#settings small { color: GrayText; }
-#settings small.warn { color: #b45309; }
-#settings select, #settings input { font: inherit; }
+/* 顶部按钮行 */
+header { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+header > span:last-child { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+header button { padding: 2px 9px; font-size: 12px; }
+#status { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#status:empty { display: none; }
+#status.bad, #test-result.bad { color: var(--bad); }
+#test-result.ok { color: var(--ok); }
 
+/* 设置表单 */
+#settings { display: flex; flex-direction: column; gap: 10px; margin: 8px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); max-height: 75vh; overflow: auto; }
+#settings label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+#settings label input, #settings label select { font-size: 14px; color: var(--text); }
+#settings small.warn { color: var(--warn); background: var(--warn-soft); padding: 6px 8px; border-radius: 8px; }
+#settings > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#settings details { border-top: 1px solid var(--line); padding-top: 8px; }
+#settings summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+#settings details label { margin-top: 6px; }
+#settings > button:last-child { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; padding: 7px 12px; border-radius: 10px; }
+#settings > button:last-child:hover { filter: brightness(1.08); }
+
+/* 内容区 */
 #panes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.pane.site { overflow: hidden; }
-.pane.site iframe { flex: 1; border: 0; width: 100%; }
-#desktop[aria-pressed=true] { background: Highlight; color: HighlightText; }
-.log { max-height: 30vh; overflow: auto; margin: 0; padding: 8px 12px; list-style: none; font-size: 12px; border-bottom: 1px solid GrayText; }
-.chat, #bridge-area { overflow: auto; padding: 12px; }
-.chat { flex: 1; }
+.pane[hidden] { display: none; }
+.pane.site { overflow: hidden; background: var(--bg); }
+.pane.site iframe { flex: 1 1 0; min-height: 0; display: block; border: 0; width: 100%; height: 100%; background: #fff; }
+
+.log { max-height: 30vh; overflow: auto; margin: 0; padding: 8px 12px; list-style: none; font-size: 12px; color: var(--muted); background: var(--surface); border-bottom: 1px solid var(--line); }
+.chat, #bridge-area { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.chat { flex: 1; min-height: 0; }
+.chat:empty::before { content: "把当前网页交给助手：总结、查找、填写都可以"; margin: auto; padding: 0 24px; text-align: center; color: var(--muted); font-size: 13px; }
 #bridge-area { max-height: 30vh; padding-top: 0; padding-bottom: 0; }
-.chat > div, #bridge-area > div { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid GrayText; }
-.chat > .user { margin-left: 32px; background: Highlight; color: HighlightText; border-color: Highlight; }
-.chat > .error { border-color: red; }
-#composer textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
-#composer div { display: flex; justify-content: flex-end; gap: 8px; }
-button { font: inherit; cursor: pointer; }
+#bridge-area:empty { display: none; }
+.chat > div, #bridge-area > div { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 92%; padding: 8px 12px; border-radius: 14px 14px 14px 4px; background: var(--surface); border: 1px solid var(--line); align-self: flex-start; }
+.chat > .user { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.chat > .error { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+.chat > .approve, #bridge-area > .approve { max-width: 100%; align-self: stretch; border-radius: var(--r); border: 1px solid var(--accent); background: var(--accent-soft); }
+.approve button { margin-top: 6px; }
+.approve button:first-of-type { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+
+/* 底部输入框 */
+#composer { padding: 8px 10px 10px; border-top: 1px solid var(--line); background: var(--bg); }
+#composer textarea { display: block; width: 100%; resize: none; border-radius: var(--r); padding: 8px 12px; background: var(--surface); min-height: 4.2em; }
+#composer div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+#send { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; padding: 5px 18px; }
+#send:hover { filter: brightness(1.08); background: var(--accent); }

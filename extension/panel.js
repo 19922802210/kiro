@@ -184,6 +184,7 @@ function approve(s, name, args, signal) {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve(false);
     const { div: card, entry } = show(s, `要执行：${describe(s, name, args)}\n网页：${s.target?.url ?? '当前标签页'}\n`, 'bot', true);
+    card.classList.add('approve');
     const done = (ok) => {
       signal.removeEventListener('abort', onAbort);
       card.querySelectorAll('button').forEach((b) => b.remove());
